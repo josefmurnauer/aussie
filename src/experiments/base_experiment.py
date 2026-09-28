@@ -7,19 +7,24 @@ from omegaconf import DictConfig
 
 class BaseExperiment:
 
-    def __init__(self, cfg: DictConfig, exp_dir: str):
+    def __init__(self, cfg, exp_dir, rank=0, world_size=1, is_main=True):
 
         self.log = logging.getLogger("Experiment")
-        self.log.info(f"Initializing {self.__class__.__name__}")
+        self.rank = rank
+        self.world_size = world_size
+        self.is_main = is_main
+
+        if self.is_main:
+            self.log.info(f"Initializing {self.__class__.__name__}")
 
         self.cfg = cfg
         self.exp_dir = exp_dir
         self.device = torch.device(
             f"cuda:{cfg.device}" if cfg.use_gpu and torch.cuda.is_available() else "cpu"
         )
-        self.log.info(f"Using device {self.device}")
+        if self.is_main:
+            self.log.info(f"Using device {self.device}, world_size={world_size}")
 
-        # dtype
         self.dtype = torch.float32
         torch.set_default_dtype(self.dtype)
         if cfg.use_tf32:
