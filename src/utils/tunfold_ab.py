@@ -97,6 +97,26 @@ def matrices_from_joint(M):
 
     return A, B
 
+def joint_probability_from_histogram(M):
+    """
+    Normalize the raw joint histogram M[i,j] (reco bin i, truth bin j)
+    by the TOTAL event count/weight sum N = sum(M), rather than by
+    columns (as in A, giving P(reco|truth)) or by rows (as in B, giving
+    P(truth|reco)).
+
+        P[i,j] = M[i,j] / N,   N = sum_ij M[i,j]
+
+    This is the actual JOINT probability P(reco=i, truth=j), symmetric
+    in reco/truth, and neither axis's marginal is artificially
+    normalized to 1 the way A's columns or B's rows are -- so this view
+    directly shows the raw migration structure and relative population
+    of different (reco, truth) bin combinations, without either
+    conditional normalization's implicit rescaling.
+    """
+    total = M.sum()
+    if total <= 0:
+        return np.zeros_like(M)
+    return M / total
 
 def _condition_number(matrix):
     try:
@@ -283,16 +303,19 @@ def compute_ab_results(
     return results, joint_histograms
 
 
-def load_omnifold_final_weight(omnifold_unf_dir):
+def load_omnifold_final_weight(omnifold_unf_dir, split="test"):
     """
     Load the FINAL absolute per-sim-event weight from a converged
-    OmniFold/AUSSIE unf run's predictions_test.npz. This is
-    np.exp(lw_z_sim), ensemble-averaged. IMPORTANT: lw_z_sim ALREADY
-    includes the base MC sample weight (added at evaluate() time via
-    `+ lw_sample`), so this must be used DIRECTLY as the sim weight when
-    building a response matrix -- do NOT multiply it again by the raw
-    MC sample weight, or the base weight will be double-counted.
+    OmniFold/AUSSIE unf run's predictions_{split}.npz.
+
+    split="test" (default): the network's held-out data -- standard,
+    generalization-respecting evaluation.
+    split="train": the SAME events the network was trained against --
+    a CLOSURE test, checking self-consistency rather than
+    generalization. A large gap between train-split and test-split
+    results here (e.g. much better chi2 / much sharper A*-vs-A
+    conditioning improvement on train) is a signature of overfitting.
     """
-    record = np.load(os.path.join(omnifold_unf_dir, "predictions_test.npz"))
+    record = np.load(os.path.join(omnifold_unf_dir, f"predictions_{split}.npz"))
     lw_z_sim = record["lw_z_sim"].mean(0)
     return np.exp(lw_z_sim)

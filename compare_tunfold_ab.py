@@ -1,5 +1,6 @@
 """
-Compares four binned unfolding variants for the wwbb_multi pipeline:
+Compares four binned unfolding variants for the wwbb_multi pipeline,
+plus the direct (matrix-free) AUSSIE result:
 
   A       : column-normalized response matrix, unfolded via UNREGULARIZED
             pseudo-inverse (equivalent to compute_tunfold_result).
@@ -18,6 +19,11 @@ Compares four binned unfolding variants for the wwbb_multi pipeline:
             shape mismatch; if A* is STILL unstable, the ill-posedness
             is intrinsic to the detector's migrations for that
             observable.
+  AUSSIE  : the DIRECT, matrix-free reweighted particle-level result --
+            i.e. the same per-event weight used to build A*/B*, but
+            histogrammed directly with NO matrix construction or
+            inversion at all. Included as the reference "ground truth"
+            that A/B/A*/B* are all approximating in binned form.
 
 Also produces heatmaps of A/A*/B/B* themselves, the raw joint histogram
 M (log-scaled, to expose low-statistics bins that normalization alone
@@ -28,6 +34,11 @@ Usage:
     python compare_tunfold_ab.py \
         --omnifold_unf_dir runs/iterate_wwbb_multi/2026-07-24_13-51-45/it_20/unf \
         --num_bins_truth 15 --reco_bin_factor 2
+
+    # closure test (evaluate on training events instead of held-out test)
+    python compare_tunfold_ab.py \
+        --omnifold_unf_dir runs/unfold_wwbb_multi/<timestamp> \
+        --split train --out compare_tunfold_ab_CLOSURE.pdf
 """
 
 import argparse
@@ -47,7 +58,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from src.utils.metrics import compute_chi2, compute_wasserstein, compute_mse
 from src.utils.tunfold import plot_correlation_matrix, plot_matrix_heatmap
-from src.utils.tunfold_ab import compute_ab_results, load_omnifold_final_weight, matrices_from_joint
+from src.utils.tunfold_ab import compute_ab_results, load_omnifold_final_weight, matrices_from_joint, joint_probability_from_histogram
 
 BENCHMARK_OBS = ["mu_pt", "mu_e", "j1_pt", "j1_e", "j2_pt", "j2_e", "j3_pt", "j3_e"]
 
@@ -57,13 +68,24 @@ COLOR_A      = "#1B2A4A"   # dark navy
 COLOR_A_STAR = "#13B2B7"   # teal
 COLOR_B      = "#7E3B91"   # purple
 COLOR_B_STAR = "#FF8C00"   # orange
+COLOR_AUSSIE = "#FFC300"   # yellow -- matches the color used elsewhere in the pipeline
 
-TAG_COLOR = {"A": COLOR_A, "A_star": COLOR_A_STAR, "B": COLOR_B, "B_star": COLOR_B_STAR}
-TAG_LABEL = {"A": "A (pinv)", "A_star": "A* (pinv, OmniFold prior)",
-             "B": "B (direct)", "B_star": "B* (direct, OmniFold prior)"}
+TAG_COLOR = {
+    "A": COLOR_A, "A_star": COLOR_A_STAR,
+    "B": COLOR_B, "B_star": COLOR_B_STAR,
+    "AUSSIE": COLOR_AUSSIE,
+}
+TAG_LABEL = {
+    "A": "A (pinv)", "A_star": "A* (pinv, OmniFold prior)",
+    "B": "B (direct)", "B_star": "B* (direct, OmniFold prior)",
+    "AUSSIE": "AUSSIE (direct, no matrix)",
+}
+
+MATRIX_TAGS = ("A", "B", "A_star", "B_star")
+ALL_TAGS = ("A", "B", "A_star", "B_star", "AUSSIE")
 
 
-def load_split(omnifold_unf_dir):
+def load_split(omnifold_unf_dir, split="test"):
     cfg = OmegaConf.load(os.path.join(omnifold_unf_dir, ".hydra", "config.yaml"))
     dset = instantiate(cfg.dataset.reader)
     process = instantiate(cfg.dataset.process)
@@ -75,7 +97,8 @@ def load_split(omnifold_unf_dir):
         [1 - dcfg.val_frac - dcfg.test_frac, dcfg.val_frac, dcfg.test_frac],
         generator=fixed_rng,
     )
-    batch = splits[2][:]
+    split_idx = {"train": 0, "val": 1, "test": 2}[split]
+    batch = splits[split_idx][:]
     labels = batch.labels
     mask_sim = (labels == 0).numpy()
     mask_dat = ~mask_sim
@@ -95,11 +118,27 @@ def dup(a):
     return np.append(a, a[-1])
 
 
-def main(omnifold_unf_dir, out_path="compare_tunfold_ab.pdf",
-         num_bins_truth=15, reco_bin_factor=2, clip_negative=True):
+def main(
+    omnifold_unf_dir,
+    out_path="compare_tunfold_ab.pdf",
+    num_bins_truth=15,
+    reco_bin_factor=2,
+    clip_negative=True,
+    split="test",
+):
 
-    print(f"Loading test split + dataset from: {omnifold_unf_dir}")
-    dset, process, batch, mask_sim, mask_dat = load_split(omnifold_unf_dir)
+    print(f"Loading test split + dataset from: {omnifold_unf_dir} [split={split}]")
+    if split == "train":
+        print(
+            "*** CLOSURE TEST: using the TRAINING split for both the "
+            "response matrix construction AND the OmniFold/AUSSIE weight. "
+            "This checks self-consistency, NOT generalization -- compare "
+            "against a split='test' run of the same exp_dir to check for "
+            "overfitting (large train-vs-test gaps in chi2 or in the A-vs-A* "
+            "conditioning improvement would indicate overfitting). ***"
+        )
+
+    dset, process, batch, mask_sim, mask_dat = load_split(omnifold_unf_dir, split=split)
 
     x_all = batch.x if dset.aux_x is None else batch.aux_x
     z_all = batch.z if dset.aux_z is None else batch.aux_z
@@ -123,11 +162,11 @@ def main(omnifold_unf_dir, out_path="compare_tunfold_ab.pdf",
         sim_w_raw = np.ones(mask_sim.sum())
         exp_w = None
 
-    print("Loading OmniFold final weight (sim-only, already includes base MC weight)")
-    sim_w_star = load_omnifold_final_weight(omnifold_unf_dir)
+    print("Loading OmniFold/AUSSIE final weight (sim-only, already includes base MC weight)")
+    sim_w_star = load_omnifold_final_weight(omnifold_unf_dir, split=split)
     assert len(sim_w_star) == len(sim_w_raw), (
         f"OmniFold weight array length ({len(sim_w_star)}) does not match "
-        f"sim test-set size ({len(sim_w_raw)}) -- dataset config mismatch?"
+        f"sim {split}-set size ({len(sim_w_raw)}) -- dataset config mismatch?"
     )
 
     print(f"sim_w_raw : sum={sim_w_raw.sum():.1f}, N={len(sim_w_raw)}")
@@ -135,7 +174,7 @@ def main(omnifold_unf_dir, out_path="compare_tunfold_ab.pdf",
     if exp_w is not None:
         print(f"exp_w     : sum={exp_w.sum():.1f}, N={len(exp_w)}")
 
-    metrics = {m: {tag: [] for tag in TAG_COLOR} for m in ("chi2", "wasserstein")}
+    metrics = {m: {tag: [] for tag in ALL_TAGS} for m in ("chi2", "wasserstein", "mse")}
     cond_table = []
 
     corr_path = out_path.replace(".pdf", "_correlations.pdf")
@@ -191,7 +230,7 @@ def main(omnifold_unf_dir, out_path="compare_tunfold_ab.pdf",
                 ax.step(bins, dup(y_dat), where="post", color=COLOR_DATA, lw=1.2, label="Data")
             ax.step(bins, dup(y_sim), where="post", color=COLOR_SIM, lw=1.0, ls="--", label="Sim (raw)")
 
-            for tag in ("A", "B", "A_star", "B_star"):
+            for tag in MATRIX_TAGS:
                 w = results[tag].weight
                 y, _ = np.histogram(z_sim_v, bins=bins, weights=w, density=True)
                 ax.step(bins, dup(y), where="post", color=TAG_COLOR[tag], lw=1.6, label=TAG_LABEL[tag])
@@ -201,9 +240,21 @@ def main(omnifold_unf_dir, out_path="compare_tunfold_ab.pdf",
                         ratio = np.divide(y, y_dat, out=np.full_like(y, np.nan), where=y_dat > 0)
                     axr.step(bins, dup(ratio), where="post", color=TAG_COLOR[tag], lw=1.4)
 
+            # ---- direct AUSSIE result (no matrix inversion/correction at all) ----
+            y_aussie, _ = np.histogram(z_sim_v, bins=bins, weights=sim_w_star, density=True)
+            ax.step(bins, dup(y_aussie), where="post", color=TAG_COLOR["AUSSIE"], lw=1.8,
+                    label=TAG_LABEL["AUSSIE"])
+
+            if y_dat is not None:
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    ratio_aussie = np.divide(
+                        y_aussie, y_dat, out=np.full_like(y_aussie, np.nan), where=y_dat > 0
+                    )
+                axr.step(bins, dup(ratio_aussie), where="post", color=TAG_COLOR["AUSSIE"], lw=1.6)
+
             if y_dat is not None:
                 axr.axhline(1.0, color=COLOR_DATA, lw=1.0)
-            axr.set_ylim(0.9, 1.1)
+            axr.set_ylim(0.5, 1.5)
             axr.set_ylabel("Pred. / Data", fontsize=9)
             axr.set_xlabel(obs_z.label)
             if obs_z.log_bins:
@@ -220,7 +271,7 @@ def main(omnifold_unf_dir, out_path="compare_tunfold_ab.pdf",
             # --------------------------------------------------------------
             # Page 2 (pdf_corr): correlation matrices for A/B/A*/B*
             # --------------------------------------------------------------
-            for tag in ("A", "B", "A_star", "B_star"):
+            for tag in MATRIX_TAGS:
                 fig_c = plot_correlation_matrix(
                     results[tag].corr, results[tag].truth_edges,
                     xlabel=obs_z.label,
@@ -234,6 +285,8 @@ def main(omnifold_unf_dir, out_path="compare_tunfold_ab.pdf",
             # --------------------------------------------------------------
             A_mat, B_mat = matrices_from_joint(joint_histograms["A"])
             A_star_mat, B_star_mat = matrices_from_joint(joint_histograms["A_star"])
+            P_mat = joint_probability_from_histogram(joint_histograms["A"])
+            P_star_mat = joint_probability_from_histogram(joint_histograms["A_star"])
 
             fig_m = plot_matrix_heatmap(
                 A_mat, reco_edges, truth_edges, xlabel=obs_z.label,
@@ -291,17 +344,47 @@ def main(omnifold_unf_dir, out_path="compare_tunfold_ab.pdf",
             pdf_matrices.savefig(fig_m)
             plt.close(fig_m)
 
+            # ---- NEW: joint-probability normalization P(reco, truth) = M / N,
+            # symmetric in reco/truth, unlike A's column- or B's row-
+            # normalization -- shows the raw migration structure without
+            # either axis's marginal being flattened to 1 ----
+            fig_m = plot_matrix_heatmap(
+                P_mat, reco_edges, truth_edges, xlabel=obs_z.label,
+                title=f"Joint probability P(reco, truth), raw sim -- {name}",
+                vmin=0, vmax=P_mat.max() if P_mat.max() > 0 else 1,
+            )
+            pdf_matrices.savefig(fig_m)
+            plt.close(fig_m)
+
+            fig_m = plot_matrix_heatmap(
+                P_star_mat, reco_edges, truth_edges, xlabel=obs_z.label,
+                title=f"Joint probability P(reco, truth), OmniFold-reweighted sim -- {name}",
+                vmin=0, vmax=P_star_mat.max() if P_star_mat.max() > 0 else 1,
+            )
+            pdf_matrices.savefig(fig_m)
+            plt.close(fig_m)
+
+            fig_m = plot_matrix_heatmap(
+                P_star_mat - P_mat, reco_edges, truth_edges, xlabel=obs_z.label,
+                title=f"P*(reco,truth) - P(reco,truth) (OmniFold reweighting effect, joint-normalized) -- {name}",
+                diverging=True,
+            )
+            pdf_matrices.savefig(fig_m)
+            plt.close(fig_m)
+
             # --------------------------------------------------------------
-            # Metrics vs data truth
+            # Metrics vs data truth (A/B/A*/B*/AUSSIE)
             # --------------------------------------------------------------
             if data_has_truth:
                 for m_name, m_fn in (
                     ("chi2", compute_chi2),
                     ("wasserstein", compute_wasserstein),
+                    ("mse", compute_mse),
                 ):
                     kwargs = dict(num_bins=15, qlims=qlims) if m_name != "wasserstein" else {}
-                    for tag in TAG_COLOR:
-                        val = m_fn(z_dat_v, z_sim_v, exp_w, results[tag].weight, **kwargs)
+                    for tag in ALL_TAGS:
+                        weight = results[tag].weight if tag != "AUSSIE" else sim_w_star
+                        val = m_fn(z_dat_v, z_sim_v, exp_w, weight, **kwargs)
                         metrics[m_name][tag].append(val)
 
         # ------------------------------------------------------------------
@@ -309,14 +392,15 @@ def main(omnifold_unf_dir, out_path="compare_tunfold_ab.pdf",
         # ------------------------------------------------------------------
         if data_has_truth:
             for m_name, ylabel, hline, logy in (
-                ("chi2", r"$\chi^2/N$", 1.0, True),
+                ("chi2", r"$\chi^2/N$", 1.0, False),
                 ("wasserstein", "Wasserstein distance", None, False),
+                ("mse", "MSE", None, True),
             ):
                 fig, ax = plt.subplots(figsize=(max(7, 1.2 * len(BENCHMARK_OBS)), 5))
                 x = np.arange(len(BENCHMARK_OBS))
-                width = 0.2
-                for i, tag in enumerate(("A", "B", "A_star", "B_star")):
-                    offset = (i - 1.5) * width
+                width = 0.8 / len(ALL_TAGS)
+                for i, tag in enumerate(ALL_TAGS):
+                    offset = (i - (len(ALL_TAGS) - 1) / 2) * width
                     vals = np.nan_to_num(metrics[m_name][tag], nan=0.0)
                     ax.bar(x + offset, vals, width=width, label=TAG_LABEL[tag], color=TAG_COLOR[tag])
                 if hline is not None:
@@ -327,7 +411,7 @@ def main(omnifold_unf_dir, out_path="compare_tunfold_ab.pdf",
                 if logy:
                     ax.set_yscale("log")
                 ax.legend(frameon=False, fontsize=8)
-                ax.set_title(f"Truth-level: {m_name} per observable (A/B/A*/B*)", fontsize=12)
+                ax.set_title(f"Truth-level: {m_name} per observable (A/B/A*/B*/AUSSIE)", fontsize=12)
                 fig.tight_layout()
                 pdf.savefig(fig)
                 plt.close(fig)
@@ -346,7 +430,9 @@ def main(omnifold_unf_dir, out_path="compare_tunfold_ab.pdf",
         "cond(A) ~ cond(A*): the ill-posedness is intrinsic to the detector's "
         "migrations for this observable -- persists even given a near-"
         "perfect prior; only genuine regularization or an unbinned "
-        "approach (AUSSIE) can address it."
+        "approach (AUSSIE) can address it. Compare the AUSSIE curve in "
+        f"{out_path} directly to A/A*/B/B* to see how the direct, "
+        "matrix-free unfolding compares to each binned approach."
     )
 
 
@@ -359,6 +445,12 @@ if __name__ == "__main__":
     parser.add_argument("--num_bins_truth", type=int, default=15)
     parser.add_argument("--reco_bin_factor", type=float, default=2)
     parser.add_argument("--no_clip", action="store_true")
+    parser.add_argument("--split", choices=["train", "val", "test"], default="test",
+                         help="Which split to evaluate on. 'test' (default) = "
+                              "standard held-out evaluation. 'train' = CLOSURE "
+                              "test (same events the network trained on).")
     args = parser.parse_args()
-    main(args.omnifold_unf_dir, args.out, args.num_bins_truth,
-         args.reco_bin_factor, clip_negative=not args.no_clip)
+    main(
+        args.omnifold_unf_dir, args.out, args.num_bins_truth,
+        args.reco_bin_factor, clip_negative=not args.no_clip, split=args.split,
+    )
