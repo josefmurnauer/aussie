@@ -7,6 +7,8 @@ run_name: classify_${dataset.name}
 experiment: ClassificationExperiment
 
 prev_it_path: null
+pretrain_path: null
+freeze_pretrained: false
 
 model:
   _target_: src.models.Classifier
