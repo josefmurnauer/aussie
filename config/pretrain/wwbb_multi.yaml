@@ -1,0 +1,21 @@
+# @package _global_
+defaults:
+  - /pretrain
+  - override /dataset: wwbb_multi
+  - _self_
+
+model:
+  _target_: src.models.MaskedFeatureReconstructor
+  mask_prob: 0.15
+  net:
+    dim_in: ${dataset.process.num_features}
+    dim_out: ${dataset.process.num_features}
+    hidden_channels: 96
+    num_hidden_layers: 4
+    ensembled: false
+
+training:
+  batch_size: 2048
+  optimizer:
+    warmup_steps: 5000
+    weight_decay: 0.0

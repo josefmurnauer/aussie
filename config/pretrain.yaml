@@ -1,0 +1,20 @@
+defaults:
+  - /default
+  - /net@model.net: mlp
+  - _self_
+
+run_name: pretrain_${dataset.name}
+experiment: PretrainingExperiment
+
+prev_it_path: null
+
+training:
+  lr: 1e-3
+  epochs: 200
+  batch_size: 2048
+  patience: 20
+  optimizer:
+    weight_decay: 0.0
+
+data:
+  on_gpu: true

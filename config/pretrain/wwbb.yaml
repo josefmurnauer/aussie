@@ -1,0 +1,33 @@
+# @package _global_
+defaults:
+  - /pretrain
+  - override /net@model.net: lgatr
+  - override /dataset: wwbb
+  - _self_
+
+data:
+  on_gpu: true
+
+model:
+  _target_: src.models.MaskedTokenReconstructor
+  min_tokens_to_keep: 2
+  net:
+    backbone:
+      in_v_channels: 1
+      in_s_channels: 3     # is_mu, is_met, is_jet -- matches the real classifier's input
+      hidden_v_channels: 16
+      hidden_s_channels: 32
+      out_s_channels: 32
+      num_blocks: 4
+      num_heads: 4
+    head:
+      dim_in: 32
+      hidden_channels: 32
+      dim_out: 2            # reconstruct (pT, E) of the removed token
+
+training:
+  batch_size: 2048
+  test_batch_size: 4096
+  optimizer:
+    warmup_steps: 5000
+    weight_decay: 0.0
