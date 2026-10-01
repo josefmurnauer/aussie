@@ -1,0 +1,44 @@
+name: aussie-salt
+channels:
+  - nodefaults
+  - conda-forge
+dependencies:
+  - python=3.11
+  - hydra-core
+  - numpy
+  - matplotlib
+  - pandas
+  - scipy
+  - scikit-learn
+  - tensorboard
+  - pytest
+  - pip
+  - pip:
+      # SALT requires Python >=3.11 and torch==2.12.0.
+      - torch==2.12.0
+      # Editable install of the local SALT checkout (not the PyPI salt-ml
+      # release: 0.13.0 lacks ClassAttentionPooling and the EdgeAttention
+      # gate/talking-heads options used by src/networks/salt.py). Makes
+      # `import salt` work from anywhere in this env, no PYTHONPATH needed;
+      # `git pull` in the checkout updates it without reinstalling.
+      - -e /scratch/mjosef/Unfolding/salt
+      # Existing AUSSIE dependencies
+      - xformers==0.0.35
+      - jvp_flash_attention==0.14.0
+      - lgatr==2.0.0
+      - tensordict==0.14.2
+      - schedulefree==1.4.1
+      - atlasify
+      - atlas-mpl-style
+      - tqdm>=4.41.0
+      - PyYAML>=5.4
+      - awkward0>=0.15.5
+      - uproot>=4.2.0,<5.2.0
+      - awkward>=1.8.0
+      - vector>=0.9.0
+      - lz4>=3.1.0
+      - xxhash>=1.4.4
+      - tables>=3.6.1
+      - pytorch_optimizer>=3.0.0
+      - pyarrow
+      - weaver-core

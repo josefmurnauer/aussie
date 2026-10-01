@@ -1,0 +1,47 @@
+_target_: src.networks.SALTTransformer
+
+# token embedding + encoder (salt.models.Transformer)
+embed_dim: 64
+num_blocks: 4
+num_heads: 4
+mlp_ratio: 2
+init_hidden_layers: [128]
+activation: SiLU
+gated: true            # GLU feed-forward
+norm: LayerNorm
+norm_type: pre
+attn_type: torch-math  # torch-meff / torch-flash for speed; AutoDiffUnfolder forces torch-math
+ls_init: null          # LayerScale; e.g. 1e-3 for deeper stacks
+drop_path: 0.0
+dropout: 0.0
+num_registers: 1
+drop_registers: true
+
+# ParT-style pairwise interaction bias (EdgeAttention); 0 disables
+edge_embed_dim: 16
+edge_hidden_layers: [32]
+update_edges: false
+edge_gate: false
+talking_heads: false
+
+# mean | attention | class_attention
+pooling: class_attention
+pool_layers: 2
+
+# input featurization
+use_phi: false               # absolute phi; relative dphi enters via edges
+num_flags: 3                 # is_mu, is_met, is_jet
+momentum_scale: 226.4290     # WWbbTransform.scale_p
+drop_reference_tokens: true  # mask LGATr beam-spurion tokens
+
+head:
+  _target_: src.networks.MLP
+  dim_in: ${..embed_dim}
+  dim_out: 1
+  hidden_channels: ${..embed_dim}
+  num_hidden_layers: 1
+  act: silu
+  out_act: null
+  drop: 0
+  ensembled: null
+  layernorms: false

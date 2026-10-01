@@ -1,0 +1,27 @@
+# @package _global_
+defaults:
+  - /cls
+  - override /net@model.net: salt
+  - override /dataset: wwbb
+  - _self_
+
+run_name: classify_wwbb_salt
+
+data:
+  on_gpu: true
+
+model:
+  net:
+    embed_dim: 64
+    num_blocks: 4
+    num_heads: 4
+    edge_embed_dim: 16
+    pooling: class_attention
+    attn_type: torch-meff  # fp32-compatible; flash only kicks in with use_amp
+
+training:
+  batch_size: 1024
+  test_batch_size: 4096
+  optimizer:
+    warmup_steps: 5000
+    weight_decay: 0.0

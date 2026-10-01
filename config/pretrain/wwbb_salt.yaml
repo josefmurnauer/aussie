@@ -1,0 +1,26 @@
+# @package _global_
+defaults:
+  - /pretrain
+  - override /net@model.net: salt
+  - override /dataset: wwbb
+  - _self_
+
+run_name: pretrain_wwbb_salt
+
+data:
+  on_gpu: true
+
+model:
+  _target_: src.models.MaskedTokenReconstructor
+  min_tokens_to_keep: 2
+  net:
+    attn_type: torch-meff
+    head:
+      dim_out: 2            # reconstruct (pT, E) of the removed token
+
+training:
+  batch_size: 2048
+  test_batch_size: 4096
+  optimizer:
+    warmup_steps: 5000
+    weight_decay: 0.0

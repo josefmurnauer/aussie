@@ -150,6 +150,14 @@ class AutoDiffUnfolder(Unfolder):
         self.loss = loss
         self.norm = norm
 
+        # the gradnorm loss differentiates the classifier twice, which only
+        # the math attention kernel supports. Networks that pick their own
+        # SDPA backend internally (e.g. SALTTransformer) ignore the
+        # sdpa_kernel(MATH) context in batch_loss, so switch them explicitly
+        for module in self.classifier.modules():
+            if hasattr(module, "set_attn_backend"):
+                module.set_attn_backend("torch-math")
+
     def batch_loss(self, batch: UnfoldingData):
 
         # restrict to simulation only

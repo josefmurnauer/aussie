@@ -85,12 +85,16 @@ class MaskedTokenReconstructor(Model):
         mask = batch.mask_x    # (N, T) bool
 
         N, T, C = x.shape
-        n_real = mask.sum(dim=1)  # (N,) number of real tokens per event
+
+        # never remove LorentzTransform's beam-spurion reference tokens
+        # (all type flags == -1): their (pT, E) is a constant, not a particle
+        is_particle = mask & ~(x[..., 4:] < 0).all(-1)
+        n_real = is_particle.sum(dim=1)  # (N,) number of real particles per event
 
         eligible = n_real > self.min_tokens_to_keep
 
         rand_scores = torch.rand(N, T, device=x.device)
-        rand_scores = rand_scores.masked_fill(~mask, -1.0)  # never pick a padded slot
+        rand_scores = rand_scores.masked_fill(~is_particle, -1.0)  # never pick a padded/reference slot
 
         remove_idx = torch.zeros(N, dtype=torch.long, device=x.device)
         remove_idx[eligible] = rand_scores[eligible].argmax(dim=1)
