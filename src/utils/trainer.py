@@ -5,6 +5,7 @@ import os
 import sys
 import time
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 from omegaconf import DictConfig
 from hydra.utils import instantiate
