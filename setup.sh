@@ -5,7 +5,7 @@ export AUSSIE_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null &&
 
 # conda
 eval "$(conda shell.bash hook)"
-conda activate aussie
+conda activate ${AUSSIE_ENV:-aussie}  # e.g. AUSSIE_ENV=aussie-salt for SALT runs
 
 # auto completion
 eval "$(python aussie.py -sc install=bash)"
