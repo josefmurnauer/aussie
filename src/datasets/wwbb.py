@@ -225,43 +225,71 @@ def _needed_columns(branch_map, include_weight=False):
     return cols
 
 
-def _load_arrays(paths, columns, num=None, seed=42):
+HOLDOUT_BRANCH = "eventNumber"
+
+
+def _load_arrays(paths, columns, num=None, seed=42, holdout=None, holdout_mod=10):
     """Load one or more parquet files as a single Awkward Array,
     optionally drawing a random subset of `num` events uniformly
     across ALL files rather than taking the first `num` events.
+
+    `holdout` reserves the events with eventNumber % holdout_mod == 0 as
+    a fixed evaluation set, independent of `num`/`seed` (and of the
+    DSID mix, unlike holding out whole files):
+        None      : use all events
+        "exclude" : drop the held-out events (training pool)
+        "only"    : keep only the held-out events (evaluation set)
 
     Returns
     -------
     arrays : ak.Array
     weight_scale : float
-        Compensation factor (total / num_sampled) intended to be
+        Compensation factor (total / num_kept) intended to be
         multiplied onto the event weight branch so that the SUM of
         weights in the subsample remains an unbiased estimator of the
-        full-sample weight sum.
+        full-sample weight sum (total counted before any holdout split).
     """
+    read_columns = columns + [HOLDOUT_BRANCH] * (holdout is not None)
     if len(paths) == 1:
-        arrays = ak.from_parquet(paths[0], columns=columns)
+        arrays = ak.from_parquet(paths[0], columns=read_columns)
     else:
         arrays = ak.concatenate(
-            [ak.from_parquet(p, columns=columns) for p in paths]
+            [ak.from_parquet(p, columns=read_columns) for p in paths]
         )
 
     total = len(arrays)
-    weight_scale = 1.0
 
-    if num is not None and num < total:
+    if holdout is not None:
+        is_holdout = ak.to_numpy(arrays[HOLDOUT_BRANCH]) % holdout_mod == 0
+        match holdout:
+            case "exclude":
+                arrays = arrays[~is_holdout]
+            case "only":
+                arrays = arrays[is_holdout]
+            case _:
+                raise ValueError(f"Unknown holdout mode '{holdout}'")
+        arrays = arrays[columns]
+        log.info(
+            f"  holdout='{holdout}' (eventNumber % {holdout_mod} == 0): "
+            f"{len(arrays)} / {total} events"
+        )
+
+    weight_scale = total / len(arrays)
+    pool = len(arrays)
+
+    if num is not None and num < pool:
         rng = np.random.default_rng(seed)
-        indices = rng.choice(total, size=num, replace=False)
+        indices = rng.choice(pool, size=num, replace=False)
         indices.sort()
         arrays = arrays[indices]
         weight_scale = total / num
         log.info(
-            f"  randomly sampled {num} / {total} events "
+            f"  randomly sampled {num} / {pool} events "
             f"(seed={seed}, weight compensation factor={weight_scale:.4f})"
         )
-    elif num is not None and num >= total:
+    elif num is not None and num >= pool:
         log.info(
-            f"  requested {num} events but only {total} available "
+            f"  requested {num} events but only {pool} available "
             f"-- using all events"
         )
 
@@ -288,12 +316,18 @@ class WWbbData(UnfoldingData):
         normalize: bool = False,
         seed: int = 42,
         include_tagging: bool = True,
+        holdout: Optional[str] = None,
+        holdout_mod: int = 10,
     ):
         """
         path_data may point at either Herwig pseudodata (MC, has truth +
         weight_total_NOSYS) or real collision data (has neither).
         Availability is detected automatically per population by
         inspecting the parquet schema.
+
+        holdout / holdout_mod: see _load_arrays -- reserve a fixed,
+        eventNumber-based evaluation set shared by runs with different
+        num_sim/num_data.
         """
         if num is not None:
             if num_sim is None:
@@ -323,7 +357,10 @@ class WWbbData(UnfoldingData):
                 columns += _needed_columns(PARTICLE_BRANCHES)
             columns = list(dict.fromkeys(columns))
 
-            arrays, weight_scale = _load_arrays(paths, columns, num=num_i, seed=seed)
+            arrays, weight_scale = _load_arrays(
+                paths, columns, num=num_i, seed=seed,
+                holdout=holdout, holdout_mod=holdout_mod,
+            )
             n_events = len(arrays)
             log.info(f"[{label}] loaded {n_events} events")
 
@@ -620,6 +657,14 @@ class WWbbProcess:
             label=r"$E_T^{\text{miss}}$ [GeV]",
             qlims=(1e-3, 1 - 1e-3), log_bins=True,
         ),
+        # jet multiplicity (capped at max_jets by the token padding);
+        # padded jet slots have E == 0
+        Observable(
+            name="n_jets",
+            compute=lambda x: (x[..., 2:, 0] > 0).sum(-1).float(),
+            label=r"$N_{\text{jets}}$",
+            qlims=(0, 1), discrete=True,
+        ),
     )
 
     observables_z: Tuple[Observable] = (
@@ -715,5 +760,11 @@ class WWbbProcess:
             compute=lambda z: z[..., 1, 0],
             label=r"$E_T^{\text{miss,truth}}$ [GeV]",
             qlims=(1e-3, 1 - 1e-3), log_bins=True,
+        ),
+        Observable(
+            name="n_jets_truth",
+            compute=lambda z: (z[..., 2:, 0] > 0).sum(-1).float(),
+            label=r"$N_{\text{jets}}^{\text{truth}}$",
+            qlims=(0, 1), discrete=True,
         ),
     )
