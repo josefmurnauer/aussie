@@ -190,13 +190,39 @@ def compute_tunfold_result(
         ratio = np.divide(
             var_x, sum_w2_bin, out=np.zeros_like(var_x), where=sum_w2_bin > 0
         )
-        logvar_bin = np.where(ratio > 0, 0.5 * np.log(ratio), 0.0)
+        # NOTE: NO factor of 0.5 here. plotting.plot_reweighting treats
+        # (weight, logvar) as (median, log-variance) of a log-normal
+        # distribution and computes the MEAN via
+        #     mom1 = weight * exp(logvar / 2)
+        # for display. If `weight` here already IS the correct mean
+        # (as it is: sum_i(weight_i) over a bin equals x_hat[bin]
+        # exactly by construction), passing a naively-halved logvar
+        # would silently inflate the DISPLAYED central curve by
+        # exp(logvar/2) relative to the true point estimate -- this was
+        # exactly the bug that made the "nominal" TUnfold curve stop
+        # describing the pseudodata once uncertainty propagation was
+        # added. The fix: define logvar WITHOUT the 1/2 factor, and
+        # compensate by rescaling the returned weight by exp(-logvar/2)
+        # below, so mom1 exactly reproduces x_hat while mom2 still
+        # exactly reproduces the propagated variance Var(x_hat).
+        logvar_bin = np.where(ratio > 0, np.log(ratio), 0.0)
 
     per_event_logvar = np.zeros_like(z_sim_v, dtype=np.float64)
     per_event_logvar[valid] = logvar_bin[bin_idx[valid]]
 
+    # Compensating rescale (see derivation above). Clip the exponent
+    # (not the result) to avoid overflow in pathologically unstable
+    # bins (very large propagated variance from the unregularized
+    # inversion) -- mom1's cancellation is exact algebraically, so this
+    # only matters as a numerical safety valve in already-unstable
+    # bins, not a new source of bias in well-behaved ones.
+    exponent = np.clip(-per_event_logvar / 2, -50, 50)
+    with np.errstate(over="ignore"):
+        weight_adjusted = weight * np.exp(exponent)
+    weight_adjusted = np.clip(weight_adjusted, weight_floor, None)
+
     return TUnfoldResult(
-        weight=weight.astype(np.float32),
+        weight=weight_adjusted.astype(np.float32),
         logvar=per_event_logvar.astype(np.float32),
         x_hat=x_hat_central,
         truth_edges=truth_edges,

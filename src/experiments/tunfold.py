@@ -58,11 +58,16 @@ class TUnfoldExperiment(BaseExperiment):
     since there is no model to train or evaluate.
     """
 
-    def __init__(self, cfg, exp_dir):
-        super().__init__(cfg, exp_dir)
+    def __init__(self, cfg, exp_dir, rank=0, world_size=1, is_main=True):
+        super().__init__(cfg, exp_dir, rank=rank, world_size=world_size, is_main=is_main)
         self.log = logging.getLogger("TUnfoldExperiment")
 
     def run(self):
+
+        # nothing to distribute -- if launched via torchrun, only rank 0
+        # computes and writes the (identical) outputs
+        if not self.is_main:
+            return
 
         self.process = instantiate(self.cfg.dataset.process)
 
