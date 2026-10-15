@@ -89,6 +89,40 @@ class Classifier(Model):
         return logits.sigmoid()
 
 
+class EnsembleClassifier(torch.nn.Module):
+    """
+    Deep ensemble of independently trained classifiers (same data, different
+    initialization / batch order): log R(x) = mean_k log R_k(x).
+
+    Averaging reduces the training-stochasticity component of the
+    classifier variance roughly by 1/K. Built from existing runs with
+    make_ensemble.py (not trained directly), and loaded via
+    src.utils.utils.load_model like any classifier, so a step-2 Unfolder
+    can use it through `cls_path`. AutoDiffUnfolder then differentiates
+    w.r.t. the parameters of ALL members, i.e. it uses the tangent kernel
+    of the averaged function.
+    """
+
+    def __init__(self, members):
+        super().__init__()
+        self.members = torch.nn.ModuleList(members)
+        assert all(not m.ensembled for m in self.members), (
+            "EnsembleClassifier members must have non-ensembled heads"
+        )
+        self.ensembled = None
+
+    @property
+    def lowlevel(self):
+        return self.members[0].lowlevel
+
+    @property
+    def trainable_parameters(self):
+        return (p for m in self.members for p in m.trainable_parameters)
+
+    def forward(self, batch: UnfoldingData) -> torch.Tensor:
+        return torch.stack([m(batch) for m in self.members]).mean(0)
+
+
 class PartClassifier(Classifier):
 
     def forward(self, batch: UnfoldingData) -> torch.Tensor:

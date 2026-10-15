@@ -187,7 +187,7 @@ tensorboard --logdir runs/
 |---|---|
 | `latents.pdf` | Part-level (truth) observable distributions: Data, Sim, Classifier, AUSSIE, and (if enabled) TUnfold reweighted curves, with ratio/pull panels |
 | `observables.pdf` | Reco-level observable distributions + classifier score/AUC diagnostic |
-| `metrics.pdf` / `metrics.npz` | $\chi^2/N$, Wasserstein distance, and MSE per observable, per curve |
+| `metrics.pdf` / `metrics.npz` | $\chi^2/N$ and Wasserstein distance per observable, per curve (log-scale bar charts); `metrics.npz` additionally stores the MSE |
 | `tunfold_correlations.pdf` | TUnfold's truth-bin correlation matrices per observable (if `tunfold.enabled=true`) |
 | `uncertainty_matrices.pdf` | Statistical-uncertainty covariance/correlation matrices and relative-error comparisons (if `uncertainty.enabled=true`) — see [Statistical Uncertainties](#statistical-uncertainties) below |
 
@@ -217,7 +217,7 @@ tunfold:
   clip_negative: true
 ```
 
-With this enabled, every `latents.pdf` page additionally shows a **TUnfold** curve (dark navy blue, alongside the green Classifier and yellow AUSSIE curves) with a correctly error-propagated uncertainty band, and `metrics.npz`/`metrics.pdf` gain a `"TUnfold"` column for direct $\chi^2$/Wasserstein/MSE comparison.
+With this enabled, every `latents.pdf` page additionally shows a **TUnfold** curve (dark navy blue, alongside the green Classifier and yellow AUSSIE curves) with a correctly error-propagated uncertainty band, and `metrics.npz`/`metrics.pdf` gain a `"TUnfold"` column for direct $\chi^2$/Wasserstein comparison.
 
 ### Statistical uncertainty propagation
 

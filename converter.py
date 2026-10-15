@@ -1,58 +1,51 @@
+import glob
+import os
+import re
+import sys
+
 from convert_to_parquet import convert_root_to_parquet
 
 base = "/ptmp/mpp/mjosef/WbWb_analysis/FastFrames/output_ntuples_test"
 #out_base = "/ptmp/mpp/mjosef/data_files/WbWb_files/Run3"
 out_base = "/scratch/mjosef/Unfolding/aussie/data"
 
-# ---- Sim: Pythia ttbar + DR singletop, to be reweighted/unfolded FROM ----
-files_sim = [
-    {"path": f"{base}/ttbar_601229_mc23d_fullsim.root", "dsid": 601229},
-    {"path": f"{base}/ttbar_601230_mc23d_fullsim.root", "dsid": 601230},
-    {"path": f"{base}/singletop_DR_601352_mc23d_fullsim.root", "dsid": 601352},
-    {"path": f"{base}/singletop_DR_601355_mc23d_fullsim.root", "dsid": 601355},
-]
+
+def dsid_of(path):
+    return int(re.search(r"_(\d{6})_mc23", os.path.basename(path)).group(1))
+
+
+mc_files = sorted(glob.glob(f"{base}/*_mc23d_fullsim.root"))
 
 # ---- Pseudo-data: Herwig ttbar, treated as target "Data" for the classifier ----
-files_pseudodata = [
-    {"path": f"{base}/ttbar_HW7_601414_mc23d_fullsim.root", "dsid": 601414},
-    {"path": f"{base}/ttbar_HW7_601415_mc23d_fullsim.root", "dsid": 601415},
-]
+files_pseudodata = [{"path": p, "dsid": dsid_of(p)} for p in mc_files if "_HW7_" in p]
+
+# ---- Sim: all other MC (Pythia ttbar, single top DR + other top, W/Z+jets,
+# diboson), to be reweighted/unfolded FROM ----
+files_sim = [{"path": p, "dsid": dsid_of(p)} for p in mc_files if "_HW7_" not in p]
 
 files_data = [
     {"path": f"{base}/data_0_2023_data.root", "dsid": 0},
 ]
 
+# output directory per sample
+JOBS = {
+    "sim": dict(files=files_sim, output_dir=f"{out_base}/bck_sim", has_truth=True),
+    # HW7 with track branches; kept separate from data/pseudodata, which holds
+    # the same events in the (different) event order all earlier runs used
+    "pseudodata": dict(files=files_pseudodata, output_dir=f"{out_base}/pseudodata_trk", has_truth=True),
+    "data": dict(files=files_data, output_dir=f"{out_base}/data", has_truth=False),
+}
+
 if __name__ == "__main__":
 
-    # quick sanity test first: just the smallest file
-    #convert_root_to_parquet(
-    #    [{"path": f"{base}/singletop_DR_601352_mc23d_fullsim.root", "dsid": 601352}],
-    #    output_dir=f"{out_base}/sim_test",
-    #    tree_name="reco",
-    #    has_truth=True,
-    #    step_size="1 GB",
-    #)
-
-    # once the test above succeeds, comment it out and uncomment these:
-
-    # convert_root_to_parquet(
-    #     files_sim,
-    #     output_dir=f"{out_base}/sim",
-    #     tree_name="reco",
-    #     has_truth=True,
-    #     step_size="1 GB",
-    # )
-    # convert_root_to_parquet(
-    #     files_pseudodata,
-    #     output_dir=f"{out_base}/pseudodata",
-    #     tree_name="reco",
-    #     has_truth=True,
-    #     step_size="1 GB",
-    # )
-     convert_root_to_parquet(
-         files_data,
-         output_dir=f"{out_base}/data",
-         tree_name="reco",
-         has_truth=False,
-         step_size="1 GB",
-     )
+    # usage: python converter.py sim pseudodata [data]
+    for job in sys.argv[1:] or ["sim", "pseudodata"]:
+        cfg = JOBS[job]
+        print(f"== {job}: {len(cfg['files'])} file(s) -> {cfg['output_dir']}")
+        convert_root_to_parquet(
+            cfg["files"],
+            output_dir=cfg["output_dir"],
+            tree_name="reco",
+            has_truth=cfg["has_truth"],
+            step_size="1 GB",
+        )

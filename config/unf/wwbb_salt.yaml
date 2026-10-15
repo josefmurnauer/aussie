@@ -1,0 +1,23 @@
+# @package _global_
+defaults:
+  - /unf
+  - override /net@model.net: salt
+  - override /dataset: wwbb
+  - _self_
+
+run_name: unfold_wwbb_salt
+
+data:
+  on_gpu: true
+
+model:
+  _target_: src.models.AutoDiffUnfolder
+  net:
+    attn_type: torch-meff  # unfolder itself only needs first derivatives
+
+training:
+  lr: 3e-4
+  batch_size: 1024
+  optimizer:
+    warmup_steps: 5000
+    weight_decay: 0.0

@@ -204,35 +204,57 @@ class AutoDiffUnfolder(Unfolder):
             if batch.sample_logweights is not None:
                 loss_reg = loss_reg * batch.sample_logweights.exp()
 
-            # average
-            batch_dim = int(bool(self.ensembled))
-            loss_reg = loss_reg.mean(batch_dim)
+            if self.norm == "l2_unbiased":
+                # The squared norm of a batch-AVERAGED gradient is biased:
+                # E|g_B|^2 = |E g|^2 + Var(g)/B, and Var(g) depends on the
+                # unfolder weights, so minimizing it shifts the solution
+                # (cf. the zeroed kernel diagonal in KernelUnfolder). The
+                # product of the gradients of two disjoint half-batches is
+                # an unbiased estimator of |E g|^2, i.e. of the squared RKHS
+                # (tangent-kernel) norm of the functional gradient.
+                assert not self.ensembled, "l2_unbiased requires a non-ensembled unfolder"
+                params = list(self.classifier.trainable_parameters)
+                half = loss_reg.shape[-1] // 2
+                g_a, g_b = (
+                    torch.autograd.grad(l.mean(), params, create_graph=True, allow_unused=True)
+                    for l in (loss_reg[:half], loss_reg[half : 2 * half])
+                )
+                loss_gradnorm = sum(
+                    (a * b).sum() for a, b in zip(g_a, g_b) if a is not None and b is not None
+                ) / self.num_params_cls
+                loss_reg = loss_reg.mean(-1)
 
-            # take gradients (in parallel if ensembled)
-            grad_outputs = (
-                torch.eye(self.ensembled, device=lw_z.device, dtype=lw_z.dtype)
-                if self.ensembled
-                else None
-            )
-            grads_x = torch.autograd.grad(
-                loss_reg,
-                self.classifier.trainable_parameters,
-                create_graph=True,
-                grad_outputs=grad_outputs,
-                is_grads_batched=self.ensembled,
-                allow_unused=True,
-            )
+            else:
+                # average
+                batch_dim = int(bool(self.ensembled))
+                loss_reg = loss_reg.mean(batch_dim)
+
+                # take gradients (in parallel if ensembled)
+                grad_outputs = (
+                    torch.eye(self.ensembled, device=lw_z.device, dtype=lw_z.dtype)
+                    if self.ensembled
+                    else None
+                )
+                grads_x = torch.autograd.grad(
+                    loss_reg,
+                    self.classifier.trainable_parameters,
+                    create_graph=True,
+                    grad_outputs=grad_outputs,
+                    is_grads_batched=self.ensembled,
+                    allow_unused=True,
+                )
 
         # sum gradient norms
-        match self.norm:
-            case "l1":
-                norm = lambda g: g.abs()
-            case "l2":
-                norm = lambda g: g.pow(2)
+        if self.norm != "l2_unbiased":
+            match self.norm:
+                case "l1":
+                    norm = lambda g: g.abs()
+                case "l2":
+                    norm = lambda g: g.pow(2)
 
-        loss_gradnorm = (
-            sum(norm(g).sum() for g in grads_x if g is not None) / self.num_params_cls
-        )
+            loss_gradnorm = (
+                sum(norm(g).sum() for g in grads_x if g is not None) / self.num_params_cls
+            )
 
         self.log_scalar(loss_reg, "loss_reg")
         self.log_scalar(loss_gradnorm, "loss_gradnorm")

@@ -134,7 +134,38 @@ def _met_to_cartesian(met, met_phi):
     return np.stack([met, px, py, np.zeros_like(met)], axis=-1)
 
 
-def _build_tokens(arrays, branch_map, max_jets, n_events, include_tagging=False, drop_invalid=False):
+JET_ORDERS = ("pt", "dr3", "dr_all")
+
+
+def _ordered_jets(arrays, branch_map, mu_eta, mu_phi, jet_order="pt"):
+    """Jagged jet collection (pt, eta, phi, e) in the requested order:
+        "pt"     : as stored (pT-ordered)
+        "dr3"    : the three pT-leading jets ordered by DeltaR to the muon,
+                   all further jets kept in pT order behind them
+        "dr_all" : all jets ordered by DeltaR to the muon (applied before
+                   padding/truncation, so the max_jets CLOSEST jets are kept)
+    Applied separately per level (reco jets vs. reco muon, truth jets vs.
+    truth muon)."""
+    assert jet_order in JET_ORDERS, f"unknown jet_order '{jet_order}'"
+    jets = {k: arrays[branch_map[f"jet_{k}"]] for k in ("pt", "eta", "phi", "e")}
+    if jet_order == "pt":
+        return jets
+
+    dphi = jets["phi"] - ak.Array(mu_phi)
+    dphi = (dphi + np.pi) % (2 * np.pi) - np.pi
+    dr = np.sqrt((jets["eta"] - ak.Array(mu_eta)) ** 2 + dphi**2)
+    dr = ak.fill_none(ak.nan_to_none(dr), np.inf)  # invalid muon -> keep order
+
+    if jet_order == "dr_all":
+        idx = ak.argsort(dr, axis=1, stable=True)
+        return {k: v[idx] for k, v in jets.items()}
+
+    idx3 = ak.argsort(dr[:, :3], axis=1, stable=True)
+    return {k: ak.concatenate([v[:, :3][idx3], v[:, 3:]], axis=1) for k, v in jets.items()}
+
+
+def _build_tokens(arrays, branch_map, max_jets, n_events, include_tagging=False, drop_invalid=False,
+                  jet_order="pt"):
     """Build (features, mask, valid) for one event collection at one
     level (reco/truth).
 
@@ -169,12 +200,13 @@ def _build_tokens(arrays, branch_map, max_jets, n_events, include_tagging=False,
     met_4vec = _met_to_cartesian(met, met_phi)
     assert met_4vec.shape == (n_events, 4), f"met_4vec shape mismatch: {met_4vec.shape}"
 
-    n_jets = ak.num(arrays[branch_map["jet_pt"]]).to_numpy()
+    jets = _ordered_jets(arrays, branch_map, mu_eta, mu_phi, jet_order)
+    n_jets = ak.num(jets["pt"]).to_numpy()
     jets_4vec = _to_cartesian(
-        _pad(arrays[branch_map["jet_pt"]], max_jets, scale=MEV_TO_GEV),
-        _pad(arrays[branch_map["jet_eta"]], max_jets),
-        _pad(arrays[branch_map["jet_phi"]], max_jets),
-        _pad(arrays[branch_map["jet_e"]], max_jets, scale=MEV_TO_GEV),
+        _pad(jets["pt"], max_jets, scale=MEV_TO_GEV),
+        _pad(jets["eta"], max_jets),
+        _pad(jets["phi"], max_jets),
+        _pad(jets["e"], max_jets, scale=MEV_TO_GEV),
     )
     assert jets_4vec.shape == (n_events, max_jets, 4), (
         f"jets_4vec shape mismatch: {jets_4vec.shape}"
@@ -223,6 +255,128 @@ def _needed_columns(branch_map, include_weight=False):
     if include_weight and "weight" in branch_map:
         cols.append(branch_map["weight"])
     return cols
+
+
+# ----------------------------------------------------------------------------
+# Truth-level prior flattening of the simulation
+#
+# A flattening table defines an event weight f(z) on the RAW truth tokens
+# [E, px, py, pz, flags] (GeV, pT-ordered jets). WWbbData.read(flatten_table=...)
+# multiplies the SIM event weights by f, i.e. both AUSSIE steps are trained
+# with a flattened truth prior; the final unfolded weight of a sim event is
+# f(z) x exp(lw_z). Tables are computed once with compute_flatten_table, so
+# training and held-out evaluation use exactly the same f.
+# ----------------------------------------------------------------------------
+
+FLATTEN_MODES = ("n_jets", "jet_pt")
+
+
+def _truth_njets(z):
+    return (z[:, 2:, 0] > 0).sum(1).cpu().numpy()
+
+
+def _truth_jet_pts(z, n=3):
+    return torch.sqrt(z[:, 2 : 2 + n, 1] ** 2 + z[:, 2 : 2 + n, 2] ** 2).cpu().numpy()
+
+
+def _bin_index(values, edges):
+    return np.clip(np.searchsorted(edges, values, side="right") - 1, 0, len(edges) - 2)
+
+
+def _flatten_raw_factor(z, table):
+    if str(table["mode"]) == "n_jets":
+        n = _truth_njets(z)
+        return table["factors"][_bin_index(n, table["edges"])]
+    pts = _truth_jet_pts(z)
+    f = np.ones(len(pts))
+    for k in range(3):
+        f *= table[f"G{k}"][_bin_index(pts[:, k], table[f"edges{k}"])]
+    return f
+
+
+def flatten_logweights(z, table):
+    """log f(z) for raw truth tokens z (n_events, n_tokens, 7); `table` is a
+    path or the loaded npz of compute_flatten_table."""
+    if isinstance(table, str):
+        table = np.load(table)
+    f = np.minimum(_flatten_raw_factor(z, table), float(table["clip_value"])) * float(table["norm"])
+    return np.log(f)
+
+
+def compute_flatten_table(path_sim, mode, out, max_jets=10, clip=20.0, n_bins=25, n_iter=30,
+                          num=None, seed=42):
+    """
+    Compute a truth-level flattening table on the sim sample and save it to
+    `out` (.npz).
+
+      mode="n_jets" : f = 1 / p(n_jets^truth), flat over 3..max_jets
+      mode="jet_pt" : iterative raking of the truth pT of jets 1, 2, 3, giving
+                      a separable f = G1(pT1) G2(pT2) G3(pT3) under which all
+                      three marginals are ~flat in log-spaced bins (0.1-99.9%
+                      quantile range; outside it the edge bins' factors apply)
+
+    Per-event factors are clipped at `clip` x their median, then normalized so
+    the total sim weight is unchanged.
+
+    Usage:
+        python -c "
+        from src.datasets.wwbb import compute_flatten_table
+        compute_flatten_table('data/sim', 'n_jets', 'data/flatten/n_jets.npz')
+        "
+    """
+    assert mode in FLATTEN_MODES, f"unknown flatten mode '{mode}'"
+    paths = _resolve_paths(path_sim)
+    columns = list(dict.fromkeys(_needed_columns(PARTICLE_BRANCHES) + [RECO_BRANCHES["weight"]]))
+    arrays, _ = _load_arrays(paths, columns, num=num, seed=seed)
+    z, _, valid = _build_tokens(arrays, PARTICLE_BRANCHES, max_jets, len(arrays), drop_invalid=True)
+    z = torch.nan_to_num(z[valid], nan=0.0)
+    w = ak.to_numpy(arrays[RECO_BRANCHES["weight"]]).astype(np.float64)[valid.numpy()]
+
+    table = {"mode": mode, "max_jets": max_jets, "clip": clip}
+    if mode == "n_jets":
+        n = _truth_njets(z)
+        edges = np.arange(n.min(), max_jets + 2, dtype=float)
+        h = np.bincount(_bin_index(n, edges), weights=w, minlength=len(edges) - 1)
+        table.update(edges=edges, factors=np.where(h > 0, h.sum() / (len(h) * h), 1.0))
+    else:
+        pts = _truth_jet_pts(z)
+        idx = []
+        for k in range(3):
+            lo, hi = np.quantile(pts[:, k][pts[:, k] > 0], (0.001, 0.999))
+            edges = np.logspace(np.log10(lo), np.log10(hi), n_bins + 1)
+            table[f"edges{k}"], table[f"G{k}"] = edges, np.ones(n_bins)
+            idx.append(_bin_index(pts[:, k], edges))
+        for _ in range(n_iter):
+            for k in range(3):
+                f = np.prod([table[f"G{j}"][idx[j]] for j in range(3)], axis=0)
+                h = np.bincount(idx[k], weights=w * f, minlength=n_bins)
+                table[f"G{k}"] = table[f"G{k}"] * np.where(h > 0, h.sum() / (n_bins * h), 1.0)
+
+    f_raw = _flatten_raw_factor(z, table)
+    table["clip_value"] = clip * np.median(f_raw)
+    f = np.minimum(f_raw, table["clip_value"])
+    table["norm"] = w.sum() / (w * f).sum()
+    f = f * table["norm"]
+
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    np.savez(out, **table)
+
+    # report flatness and the statistical cost
+    ess = lambda x: x.sum() ** 2 / (x**2).sum()
+    print(f"{mode}: {len(w)} events, clipped {np.mean(f_raw > table['clip_value']):.4f}, "
+          f"ESS/ESS(unflattened) = {ess(w * f) / ess(w):.3f}")
+    if mode == "n_jets":
+        n = _truth_njets(z)
+        for v in np.unique(n):
+            m = n == v
+            print(f"   n_jets={v:2d}: share before {w[m].sum() / w.sum():.4f}, after {(w * f)[m].sum() / (w * f).sum():.4f}")
+    else:
+        pts = _truth_jet_pts(z)
+        for k in range(3):
+            e = table[f"edges{k}"]
+            h = np.histogram(pts[:, k], bins=e, weights=w * f)[0]
+            print(f"   jet {k + 1}: pT {e[0]:.0f}-{e[-1]:.0f} GeV, flattened bin contents max/min = {h.max() / h.min():.2f}")
+    return table
 
 
 HOLDOUT_BRANCH = "eventNumber"
@@ -318,6 +472,8 @@ class WWbbData(UnfoldingData):
         include_tagging: bool = True,
         holdout: Optional[str] = None,
         holdout_mod: int = 10,
+        jet_order: str = "pt",
+        flatten_table: Optional[str] = None,
     ):
         """
         path_data may point at either Herwig pseudodata (MC, has truth +
@@ -328,7 +484,16 @@ class WWbbData(UnfoldingData):
         holdout / holdout_mod: see _load_arrays -- reserve a fixed,
         eventNumber-based evaluation set shared by runs with different
         num_sim/num_data.
+
+        jet_order: "pt" (default), "dr3" or "dr_all" -- see _ordered_jets;
+        applied to reco and truth jets alike.
+
+        flatten_table: optional .npz from compute_flatten_table; multiplies
+        the SIM event weights by the truth-level flattening factor f(z)
+        (data/pseudodata unchanged).
         """
+        if flatten_table is not None:
+            assert jet_order == "pt", "flattening tables are defined for pT-ordered jets"
         if num is not None:
             if num_sim is None:
                 num_sim = num
@@ -339,6 +504,7 @@ class WWbbData(UnfoldingData):
         tensor_kwargs = defaultdict(list)
         n_tokens = 2 + max_jets
         raw_weights = []
+        flatten_logw = [0.0, 0.0]
 
         for i, (path, num_i) in enumerate(
             ((path_sim, num_sim), (path_data, num_data))
@@ -368,6 +534,7 @@ class WWbbData(UnfoldingData):
             features_x, mask_x, _ = _build_tokens(
                 arrays, RECO_BRANCHES, max_jets, n_events,
                 include_tagging=include_tagging, drop_invalid=False,
+                jet_order=jet_order,
             )
 
             # ---------------- PARTICLE LEVEL ----------------
@@ -375,6 +542,7 @@ class WWbbData(UnfoldingData):
                 features_z, mask_z, valid_z = _build_tokens(
                     arrays, PARTICLE_BRANCHES, max_jets, n_events,
                     include_tagging=False, drop_invalid=True,
+                    jet_order=jet_order,
                 )
                 keep_mask = valid_z
             else:
@@ -393,6 +561,12 @@ class WWbbData(UnfoldingData):
             mask_x = mask_x[keep_mask]
             features_z = torch.nan_to_num(features_z[keep_mask], nan=0.0)
             mask_z = mask_z[keep_mask]
+
+            if flatten_table is not None and i == 0:
+                assert has_truth, "flattening needs particle-level truth in sim"
+                flatten_logw[0] = flatten_logweights(features_z, flatten_table)
+                log.info(f"[{label}] truth prior flattened with {flatten_table}: "
+                         f"factors {np.exp(flatten_logw[0]).min():.3f}-{np.exp(flatten_logw[0]).max():.3f}")
 
             tensor_kwargs["x"].append(features_x)
             tensor_kwargs["mask_x"].append(mask_x)
@@ -435,8 +609,8 @@ class WWbbData(UnfoldingData):
             log.info("Skipping weight normalization (normalize=False)")
             normalized_weights = raw_weights
 
-        for w in normalized_weights:
-            logw = np.log(np.abs(w) + 1e-12)
+        for w, lf in zip(normalized_weights, flatten_logw):
+            logw = np.log(np.abs(w) + 1e-12) + lf
             tensor_kwargs["sample_logweights"].append(torch.from_numpy(logw).float())
 
         for k in tensor_kwargs:

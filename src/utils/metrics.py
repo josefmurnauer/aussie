@@ -243,6 +243,7 @@ def save_metrics_pdf(pdf, obs_names, metrics, prefix=""):
         ylabel=r"$\chi^2/N$",
         title=f"{prefix}Chi-squared per observable",
         hline=1.0,
+        logy=True,
     )
     pdf.savefig(fig)
     plt.close(fig)
@@ -251,14 +252,6 @@ def save_metrics_pdf(pdf, obs_names, metrics, prefix=""):
         metrics["wasserstein"], obs_names,
         ylabel="Wasserstein distance",
         title=f"{prefix}Wasserstein distance per observable",
-    )
-    pdf.savefig(fig)
-    plt.close(fig)
-
-    fig, ax = plot_metric_bars(
-        metrics["mse"], obs_names,
-        ylabel="MSE",
-        title=f"{prefix}MSE per observable",
         logy=True,
     )
     pdf.savefig(fig)

@@ -359,7 +359,9 @@ class Trainer:
             if self.is_main and (itr % max(1, steps_per_epoch // 20) == 0 or itr == steps_per_epoch - 1):
                 batch_loss_val = float(loss.detach().cpu())
                 extra_info = f"loss: {batch_loss_val:.4f}"
-                batch_bar.update(extra=extra_info)
+                # advance by the number of batches since the last redraw
+                # (the bar is only redrawn every ~1/20 epoch)
+                batch_bar.update(n=itr + 1 - batch_bar.current, extra=extra_info)
 
             if (
                 self.is_main
@@ -493,6 +495,11 @@ class Trainer:
             self.start_epoch = state_dicts.get("epoch", 0) + 1
         if "opt" in state_dicts:
             self.optimizer.load_state_dict(state_dicts["opt"])
+            # load_state_dict restores the checkpoint's learning rate; apply
+            # the configured one instead, so warm starts can continue with
+            # a different (e.g. lower) lr
+            for group in self.optimizer.param_groups:
+                group["lr"] = self.cfg.lr
         if "scheduler" in state_dicts:
             self.scheduler.load_state_dict(state_dicts["scheduler"])
         self.raw_model.net.to(self.device)

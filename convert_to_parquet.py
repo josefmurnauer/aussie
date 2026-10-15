@@ -22,6 +22,11 @@ RECO_BRANCHES = [
     # leading b-jet (single object, reco) -- stored but not yet used by the network
     "jet1_bjet_pt_NOSYS", "jet1_bjet_eta_NOSYS",
     "jet1_bjet_phi_NOSYS", "jet1_bjet_e_NOSYS",
+    # tracks (jagged, tight selection already applied in the ntuple; the
+    # constant trk_vz (always 0) and trk_select_tight_NOSYS (always 1) are
+    # not stored)
+    "trk_pt_NOSYS", "trk_eta", "trk_phi", "trk_charge",
+    "trk_d0_NOSYS", "trk_z0_NOSYS", "trk_qOverP_NOSYS",
     # weights & identifiers
     "weight_total_NOSYS", "weight_total_squared_NOSYS",
     "eventNumber", "runNumber",
@@ -36,7 +41,7 @@ PARTICLE_BRANCHES = [
     # jets (jagged)
     "particleLevel_PL_jet_pt", "particleLevel_PL_jet_eta",
     "particleLevel_PL_jet_phi", "particleLevel_PL_jet_e",
-    "particleLevel_PL_jet_nGhosts_bHadron",
+    "particleLevel_PL_jet_nGhosts_bHadron", "particleLevel_PL_jet_PartonTruthLabelID",
     # leading b-jet (single object, particle level)
     "PL_bjet1_pt_GEV_NOSYS", "PL_bjet1_eta_NOSYS",
     "PL_bjet1_phi_NOSYS", "PL_bjet1_e_NOSYS",
@@ -53,8 +58,14 @@ DSID_TO_PROCESS = {
     601230: "ttbar_pythia",
     601352: "singletop",
     601355: "singletop",
+    601348: "singletop_othertop",
+    601350: "singletop_othertop",
+    601351: "singletop_othertop",
     601414: "ttbar_herwig",
     601415: "ttbar_herwig",
+    **{dsid: "wjets" for dsid in range(700777, 700785)},
+    **{dsid: "zjets" for dsid in range(700785, 700795)},
+    **{dsid: "diboson" for dsid in (701085, 701090, 701105, 701115, 701120, 701125)},
 }
 
 
