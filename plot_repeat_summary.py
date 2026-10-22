@@ -29,8 +29,9 @@ import numpy as np
 from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import OmegaConf
 
-from evaluate_heldout import BinnedObservable, load_heldout, predict
+from evaluate_heldout import BinnedObservable, HeldoutCache, event_weights, predict, run_inputs
 from evaluate_unfolding_heldout import predict_unfolder
+from flavour_observables import flavour_observables
 from src.datasets.wwbb import WWbbProcess
 from src.utils import plotting_atlasstyle as pa
 
@@ -48,7 +49,8 @@ def plot_bins(obs, exp_vals, sim_vals, num_bins, max_jets):
     """Display binning, following plotting_atlasstyle._compute_bins
     (log bins / integer-aligned discrete bins where the observable asks)."""
     if obs.discrete:
-        return np.arange(2.5, max_jets + 1.5)
+        lo, hi = obs.xlims or (2.5, max_jets + 0.5)
+        return np.arange(lo, hi + 1)
     vals = np.hstack([exp_vals, sim_vals])
     vals = vals[np.isfinite(vals) & ((vals > 0) if obs.log_bins else True)]
     lo, hi = obs.xlims or np.quantile(vals, obs.qlims or (0.005, 0.995))
@@ -75,10 +77,18 @@ def main():
     ap.add_argument("--num_bins", type=int, default=15)
     ap.add_argument("--n_boot", type=int, default=50, help="bootstrap replicas for the chi2 stat. error")
     ap.add_argument("--pagewidth", type=float, default=14)
+    ap.add_argument("--obs_order", default="pt", choices=("pt", "dr3", "dr_all"),
+                    help="jet ordering defining j1, j2, ... in the plots (event weights do not depend on it; "
+                         "each run gets its inputs in its own training ordering)")
     ap.add_argument("--normalize", action="store_true",
                     help="normalize all histograms to unit area (default: absolute event yields; "
                          "held-out weights are scaled to the full sample)")
+    ap.add_argument("--flavour_obs", type=int, default=None, metavar="WP",
+                    help="plot the flavour-split observables of flavour_observables.py instead "
+                         "(two leading b / light / any jets; reco b-tag: PCBT bin >= WP)")
     args = ap.parse_args()
+    if args.flavour_obs is not None:
+        assert args.obs_order == "pt", "flavour observables are defined on pT-ordered jets"
 
     if args.group:
         palette = ["#009826", "#13b2b7", "#FFC300", "#6A4C93", "#3A86FF", "#F77F00"]
@@ -96,10 +106,11 @@ def main():
     cache = dict(np.load(cache_path)) if os.path.exists(cache_path) else {}
 
     first_cfg = OmegaConf.load(os.path.join(groups[0][2][0], ".hydra/config.yaml"))
-    print("Loading held-out set")
-    raw = load_heldout(first_cfg.dataset.reader)
+    heldout = HeldoutCache(first_cfg.dataset.reader)
+    # observables (j1, j2, ...) are defined in this jet ordering
+    raw = heldout(args.obs_order) if args.flavour_obs is None else heldout("pt", "pcbt", True)
     labels = raw.labels.numpy().astype(int)
-    w = raw.sample_logweights.exp().numpy().astype(np.float64)
+    w = event_weights(raw)
     sim, dat = labels == 0, labels == 1
     w_sim, w_dat = w[sim], w[dat]
     max_jets = raw.mask_x.shape[1] - 2
@@ -112,8 +123,9 @@ def main():
             key = os.path.normpath(r)
             if key not in cache:
                 print(f"  predicting {key}")
-                lw = predict(r, raw, args.device)[sim] if kind == "cls" else \
-                    predict_unfolder(r, raw, sim, args.device)
+                raw_r = heldout(**run_inputs(OmegaConf.load(os.path.join(r, ".hydra/config.yaml"))))
+                lw = predict(r, raw_r, args.device)[sim] if kind == "cls" else \
+                    predict_unfolder(r, raw_r, sim, args.device)
                 cache[key] = lw.mean(0) if lw.ndim > 1 else lw
                 np.savez(cache_path, **cache)
             weights[label].append(w_sim * np.exp(cache[key]))
@@ -129,10 +141,14 @@ def main():
     process = WWbbProcess()
     pw = args.pagewidth
     os.makedirs(os.path.join(args.out, "png"), exist_ok=True)
-    for level, observables, feats, fname in (
+    levels = (
         ("reco", process.observables_x, raw.x, "observables.pdf"),
         ("truth", process.observables_z, raw.z, "latents.pdf"),
-    ):
+    ) if args.flavour_obs is None else (
+        ("reco", flavour_observables("reco", args.flavour_obs), raw.x, "flavour_observables.pdf"),
+        ("truth", flavour_observables("truth", args.flavour_obs), raw.z, "flavour_latents.pdf"),
+    )
+    for level, observables, feats, fname in levels:
         print(f"Plotting {level} level -> {fname}")
         with PdfPages(os.path.join(args.out, fname)) as pdf:
             for obs in observables:
@@ -149,8 +165,16 @@ def main():
                 chi2_sim = binned.chi2(w_dat, w_sim)
                 chi2_sim_stat = chi2_stat_err(binned, w_sim)
 
-                fig, ax, rax = pa._make_main_ratio_axes(np.array([1, 5 / 6]) * pw / 2, n_ratios=1)
+                fig, ax, (rax, pax) = pa._make_main_ratio_axes(np.array([1, 1.0]) * pw / 2, n_ratios=2)
                 rax.axhline(1.0, color="gray", lw=1.0, zorder=0)
+                pax.axhline(0.0, color="gray", lw=1.0, zorder=0)
+                pax.axhspan(-1, 1, color="gray", alpha=0.12, zorder=0)
+
+                def draw_pull(y, err, color, ls="-"):
+                    # pull = (pred - data) / sqrt(err_pred^2 + err_data^2), per bin
+                    pull = pa._compute_pull(y, err, y_dat, e_dat, density=False)
+                    ok = np.isfinite(pull)
+                    pax.plot(centers[ok], pull[ok], marker="o", ms=3, lw=1.2, ls=ls, color=color, zorder=4)
 
                 pa._draw_data(ax, bins, y_dat, e_dat, "Herwig Pseudo-Data", zorder=6, color=COLOR_DATA)
                 pa._draw_ratio_data(rax, bins, np.ones_like(y_dat),
@@ -161,6 +185,7 @@ def main():
                                    rf"{chi2_sim_stat:.2f} (stat.)", zorder=2)
                 with np.errstate(divide="ignore", invalid="ignore"):
                     pa._draw_ratio_curve(rax, bins, y_sim / y_dat, e_sim / y_dat, COLOR_SIM, zorder=2)
+                draw_pull(y_sim, e_sim, COLOR_SIM)
 
                 n_g = len(groups)
                 for gi, (label, kind, runs, color, ls) in enumerate(groups):
@@ -193,34 +218,45 @@ def main():
                                          facecolor=color, alpha=0.2, zorder=3.5)
                         rax.errorbar(xs, mean / y_dat, yerr=std / y_dat, fmt="none", ecolor=color,
                                      elinewidth=1.4, capsize=2, zorder=4.5)
+                    # pull of the mean: stat. and repeat-to-repeat spread in quadrature
+                    draw_pull(mean, np.sqrt(stat**2 + std**2), color, ls)
 
                 if obs.log_bins:
                     ax.semilogx()
                     rax.semilogx()
+                    pax.semilogx()
                 if obs.logy:
                     ax.semilogy()
                 ax.set_xlim(bins[0], bins[-1])
                 rax.set_ylim(0.85, 1.15)
+                pax.set_ylim(-5, 5)
+                pax.set_ylabel("Pull", fontsize=pa.AXIS_LABEL_FONTSIZE)
                 ax.set_ylabel("Norm. to unit area" if args.normalize else "Events / bin",
                               fontsize=pa.AXIS_LABEL_FONTSIZE)
                 rax.set_ylabel(r"$\frac{\mathrm{Pred.}}{\mathrm{Data}}$", fontsize=pa.AXIS_LABEL_FONTSIZE)
-                rax.set_xlabel(obs.label, fontsize=pa.AXIS_LABEL_FONTSIZE)
+                xlabel = obs.label
+                if args.obs_order != "pt":  # j1-j3 are the jets closest to the muon, not the hardest
+                    for old_name, k in (("Leading jet", 1), ("Subleading jet", 2), ("3rd jet", 3)):
+                        xlabel = xlabel.replace(old_name, rf"Jet {k} ($\Delta R(\mu)$-ordered)")
+                pax.set_xlabel(xlabel, fontsize=pa.AXIS_LABEL_FONTSIZE)
                 # legend below the ATLAS label; headroom so neither covers the curves
                 pa._legend_with_data_first(
                     ax, "Herwig Pseudo-Data", loc="upper left", bbox_to_anchor=(0.02, 0.80),
                     title="repeats: mean, bars = std over repeats, band = stat.;\n"
-                          r"$\chi^2/N$ compares normalized shapes",
+                          r"$\chi^2/N$ compares normalized shapes; pull uses stat. $\oplus$ std",
                     title_fontsize=7, **{**pa.LEGEND_KWARGS, "fontsize": 7},
                 )
                 ymin, ymax = ax.get_ylim()
                 ax.set_ylim(ymin if obs.logy else 0.0, ymax * (3e4 if obs.logy else 2.6))
                 pa.add_atlas_label(ax, atlas_label="Simulation", subtext="Work in progress",
-                                   atlas_second=f"{level} level, held-out events")
+                                   atlas_second=f"{level} level, held-out events"
+                                                + {"pt": "", "dr3": r", jets 1-3 by $\Delta R(\mu)$",
+                                                   "dr_all": r", jets by $\Delta R(\mu)$"}[args.obs_order])
                 pdf.savefig(fig)
                 fig.savefig(os.path.join(args.out, "png", f"{level}_{obs.name}.png"), dpi=120)
                 plt.close(fig)
 
-    print(f"Wrote {args.out}/observables.pdf and latents.pdf")
+    print(f"Wrote {', '.join(os.path.join(args.out, l[3]) for l in levels)}")
 
 
 if __name__ == "__main__":
