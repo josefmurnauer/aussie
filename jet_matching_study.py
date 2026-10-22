@@ -14,8 +14,17 @@ reports, per rank k:
   - where the matched truth jet sits otherwise (other rank / beyond)
   - how often two reco jets share the same closest truth jet
 
+With --btag (needs files with PCBT and truth flavour, e.g. data/sim_trk):
+for reco b-tagging working points PCBT >= 4/5/6
+  - purity: truth flavour of the DeltaR-matched truth jet of b-tagged reco jets
+  - efficiency: fraction of truth b-jets whose matched reco jet is tagged
+  - b-tag ordering (tagged/b-jets first, then pT): how often reco jet k is
+    matched to truth jet k, and how often the two leading positions hold
+    the same jets at both levels
+
 Usage:
     python jet_matching_study.py --path data/sim --num 2000000
+    python jet_matching_study.py --btag --path data/sim_trk --num 2000000
 """
 
 import argparse
@@ -24,8 +33,8 @@ import awkward as ak
 import numpy as np
 
 from src.datasets.wwbb import (
-    MEV_TO_GEV, PARTICLE_BRANCHES, RECO_BRANCHES, _get_object_field, _load_arrays,
-    _needed_columns, _resolve_paths,
+    MEV_TO_GEV, PARTICLE_BRANCHES, RECO_BRANCHES, RECO_BTAG_BRANCHES, TRUTH_FLAVOUR_BRANCHES,
+    _get_object_field, _load_arrays, _needed_columns, _resolve_paths,
 )
 
 PT_BINS = [0, 40, 60, 80, 100, 140, 200, np.inf]
@@ -51,6 +60,78 @@ def order(jets, mu, how):
     return {k: v[idx] for k, v in jets.items()}
 
 
+def btag_study(args):
+    cols = list(dict.fromkeys(_needed_columns(RECO_BRANCHES) + _needed_columns(PARTICLE_BRANCHES)
+                              + [RECO_BTAG_BRANCHES["quantile"]] + list(TRUTH_FLAVOUR_BRANCHES.values())))
+    a, _ = _load_arrays(_resolve_paths(args.path), cols, num=args.num)
+    reco, mu_r = jets_and_muon(a, RECO_BRANCHES)
+    truth, mu_t = jets_and_muon(a, PARTICLE_BRANCHES)
+    reco["q"] = a[RECO_BTAG_BRANCHES["quantile"]]
+    truth["b"] = a[TRUTH_FLAVOUR_BRANCHES["nghost_b"]] > 0
+    truth["lab"] = abs(a[TRUTH_FLAVOUR_BRANCHES["parton"]])
+    ok = np.isfinite(mu_t["eta"]) & (ak.to_numpy(ak.num(truth["pt"])) > 0)
+    reco = {k: v[ok] for k, v in reco.items()}
+    truth = {k: v[ok] for k, v in truth.items()}
+    print(f"{ok.sum()} events with valid truth muon and >= 1 truth jet\n")
+
+    def flavour(b, lab):
+        return np.where(b, "b", np.where(lab == 4, "c", np.where(lab == 21, "gluon", "light")))
+
+    def match(r, t):
+        """per reco jet: index of the closest truth jet (in t's order), DeltaR, matched flag"""
+        pairs = ak.cartesian({"r": ak.zip(r), "t": ak.zip(t)}, axis=1, nested=True)
+        dr = delta_r(pairs.r.eta, pairs.r.phi, pairs.t.eta, pairs.t.phi)
+        best = ak.argmin(dr, axis=2)
+        return best, ak.min(dr, axis=2) < args.dr_max
+
+    # per-jet purity / efficiency (order irrelevant)
+    best, m = match(reco, truth)
+    fl_t = ak.Array(flavour(ak.to_numpy(ak.flatten(truth["b"])), ak.to_numpy(ak.flatten(truth["lab"]))))
+    fl_t = ak.unflatten(fl_t, ak.num(truth["b"]))
+    fl_matched = ak.to_numpy(ak.flatten(fl_t[ak.fill_none(best, 0)]))
+    m_flat = ak.to_numpy(ak.flatten(m))
+    q_flat = ak.to_numpy(ak.flatten(reco["q"]))
+    pt_r = ak.to_numpy(ak.flatten(reco["pt"]))
+    # truth side: closest reco jet of each truth b-jet
+    tbest, tm = match(truth, reco)
+    tb = ak.to_numpy(ak.flatten(truth["b"]))
+    tq = ak.to_numpy(ak.flatten(ak.fill_none(reco["q"][ak.fill_none(tbest, 0)], -9)))
+    tm = ak.to_numpy(ak.flatten(tm))
+
+    print("=== per jet (closest truth jet within DeltaR < %.1f)" % args.dr_max)
+    for thr in (4, 5, 6):
+        tag = q_flat >= thr
+        shares = {f: np.mean((fl_matched[tag] == f) & m_flat[tag]) for f in ("b", "c", "light", "gluon")}
+        shares["no truth jet"] = np.mean(~m_flat[tag])
+        eff = np.mean(tm[tb] & (tq[tb] >= thr))
+        line = " ".join(f"{k}: {v:.3f}" for k, v in shares.items())
+        pur_pt = " ".join(f"[{lo:.0f}-{hi:.0f}) {np.mean(fl_matched[tag & (pt_r >= lo) & (pt_r < hi)] == 'b'):.2f}"
+                          for lo, hi in zip(PT_BINS[:-1], PT_BINS[1:]) if (tag & (pt_r >= lo) & (pt_r < hi)).sum() > 1000)
+        print(f"  PCBT >= {thr}: b-tagged reco jets are truth {line}")
+        print(f"               truth b-jets tagged at reco: {eff:.3f} (of which no reco match: {np.mean(~tm[tb]):.3f})")
+        print(f"               purity vs reco jet pT: {pur_pt}")
+
+    print("\n=== b-tag ordering (reco: tagged first, truth: b first, each by pT)")
+    t_idx = ak.argsort(-ak.values_astype(truth["b"], np.int8), axis=1, stable=True)
+    t_ord = {k: v[t_idx] for k, v in truth.items()}
+    for thr in (4, 5, 6):
+        r_idx = ak.argsort(-ak.values_astype(reco["q"] >= thr, np.int8), axis=1, stable=True)
+        r_ord = {k: v[r_idx] for k, v in reco.items()}
+        best, m = match(r_ord, t_ord)
+        cells, first2 = [], None
+        for k in range(args.n_rank):
+            has = ak.to_numpy(ak.num(r_ord["pt"])) > k
+            mk = ak.to_numpy(ak.fill_none(ak.pad_none(m, k + 1)[:, k], False))[has]
+            bk = ak.to_numpy(ak.fill_none(ak.pad_none(best, k + 1)[:, k], -1))[has]
+            cells.append(f"jet {k + 1}: same jet {np.mean(mk & (bk == k)):.3f}, other position {np.mean(mk & (bk != k)):.3f}, "
+                         f"no truth jet {np.mean(~mk):.3f}")
+        b0 = ak.to_numpy(ak.fill_none(ak.pad_none(best, 2)[:, 0], -1)); b1 = ak.to_numpy(ak.fill_none(ak.pad_none(best, 2)[:, 1], -1))
+        m0 = ak.to_numpy(ak.fill_none(ak.pad_none(m, 2)[:, 0], False)); m1 = ak.to_numpy(ak.fill_none(ak.pad_none(m, 2)[:, 1], False))
+        same_pair = m0 & m1 & (((b0 == 0) & (b1 == 1)) | ((b0 == 1) & (b1 == 0)))
+        print(f"  PCBT >= {thr}: " + " | ".join(cells))
+        print(f"               leading two positions hold the same two jets at reco and truth: {same_pair.mean():.3f}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--path", default="data/sim")
@@ -58,7 +139,10 @@ def main():
     ap.add_argument("--dr_max", type=float, default=0.4)
     ap.add_argument("--n_rank", type=int, default=3)
     ap.add_argument("--out", default=None, help="write summary plots to this PDF")
+    ap.add_argument("--btag", action="store_true", help="b-tag matching study (PCBT working points)")
     args = ap.parse_args()
+    if args.btag:
+        return btag_study(args)
     collected = {}
 
     cols = list(dict.fromkeys(_needed_columns(RECO_BRANCHES) + _needed_columns(PARTICLE_BRANCHES)))
