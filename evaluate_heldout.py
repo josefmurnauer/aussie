@@ -54,7 +54,7 @@ class BinnedObservable:
         self.name = obs.name
         exp_ok, sim_ok = np.isfinite(exp_vals), np.isfinite(sim_vals)
         if obs.discrete:
-            lo, hi = 2.5, MAX_JETS_EVAL + 0.5  # integer-aligned edges
+            lo, hi = obs.xlims or (2.5, MAX_JETS_EVAL + 0.5)  # integer-aligned edges
             num_bins = int(hi - lo) + 1
         else:
             lo, hi = obs.xlims or np.quantile(
@@ -143,34 +143,51 @@ def inclusive_jet_pt(raw, sim, dat, level, num_bins):
 # data / model evaluation
 # ----------------------------------------------------------------------------
 
-def load_heldout(reader_cfg, jet_order="pt"):
+def load_heldout(reader_cfg, jet_order="pt", reco_btag=None, truth_flavour=False):
     """Held-out events with MAX_JETS_EVAL jet tokens in the given jet order,
     with the plain MC weights (no flattening; runs trained with a flattened
     prior get their factor back via run_flatten_logweights)."""
     kw = OmegaConf.to_container(reader_cfg, resolve=True)
     kw.pop("_target_")
     kw.pop("flatten_table", None)
+    kw.pop("max_jets_truth", None)
     kw.update(max_jets=MAX_JETS_EVAL, holdout="only", num_sim=None, num_data=None, num=None,
-              jet_order=jet_order)
+              jet_order=jet_order, reco_btag=reco_btag, truth_flavour=truth_flavour)
     return WWbbData.read(**kw)
 
 
 class HeldoutCache:
-    """Loads the held-out set once per jet ordering; all orderings contain
-    the same events in the same order (checked)."""
+    """Loads the held-out set once per input configuration (jet ordering,
+    reco b-tagging inputs, truth flavour); all configurations contain the
+    same events in the same order (checked on the muon four-vectors)."""
 
     def __init__(self, reader_cfg):
         self.reader_cfg, self.raws = reader_cfg, {}
 
-    def __call__(self, jet_order="pt"):
-        if jet_order not in self.raws:
-            print(f"Loading held-out set (max_jets={MAX_JETS_EVAL}, jet_order={jet_order})")
-            raw = load_heldout(self.reader_cfg, jet_order)
+    def __call__(self, jet_order="pt", reco_btag=None, truth_flavour=False):
+        key = (jet_order, reco_btag, bool(truth_flavour))
+        if key not in self.raws:
+            print(f"Loading held-out set (max_jets={MAX_JETS_EVAL}, jet_order={jet_order}, "
+                  f"reco_btag={reco_btag}, truth_flavour={truth_flavour})")
+            raw = load_heldout(self.reader_cfg, *key)
             for other in self.raws.values():
                 assert len(other) == len(raw) and torch.equal(other.labels, raw.labels) and \
-                    torch.allclose(other.x[:, 0], raw.x[:, 0]), "held-out sets differ between orderings"
-            self.raws[jet_order] = raw
-        return self.raws[jet_order]
+                    torch.allclose(other.x[:, 0, :4], raw.x[:, 0, :4]), "held-out sets differ between configurations"
+            self.raws[key] = raw
+        return self.raws[key]
+
+
+def event_weights(raw):
+    """per-event MC weights w (signed if the reader kept the sign)"""
+    w = raw.sample_logweights.exp().numpy().astype(np.float64)
+    return w if raw.sample_sign is None else w * raw.sample_sign.numpy()
+
+
+def run_inputs(cfg):
+    """held-out input configuration a run was trained with (HeldoutCache kwargs)"""
+    r = cfg.dataset.reader
+    return dict(jet_order=r.get("jet_order", "pt"), reco_btag=r.get("reco_btag", None),
+                truth_flavour=r.get("truth_flavour", False))
 
 
 def run_jet_order(cfg):
@@ -195,11 +212,11 @@ def predict(run_dir, raw, device, batch_size=16384):
         f"its training events overlap the held-out set"
     )
     assert reader.get("flatten_table", None) is None or run_jet_order(cfg) == "pt"
-    n_tok = 2 + reader.max_jets
+    n_tok, n_tok_z = 2 + reader.max_jets, 2 + (reader.get("max_jets_truth", None) or reader.max_jets)
 
     data = WWbbData(
-        x=raw.x[:, :n_tok].clone(), z=raw.z[:, :n_tok].clone(),
-        mask_x=raw.mask_x[:, :n_tok].clone(), mask_z=raw.mask_z[:, :n_tok].clone(),
+        x=raw.x[:, :n_tok].clone(), z=raw.z[:, :n_tok_z].clone(),
+        mask_x=raw.mask_x[:, :n_tok].clone(), mask_z=raw.mask_z[:, :n_tok_z].clone(),
         batch_size=[len(raw)],
     )
     for t in instantiate(cfg.dataset.process).transforms:
@@ -274,7 +291,7 @@ def main():
     print(f"Loading held-out set (max_jets={MAX_JETS_EVAL})")
     raw = load_heldout(first_cfg.dataset.reader)
     labels = raw.labels.numpy().astype(int)
-    w = raw.sample_logweights.exp().numpy().astype(np.float64)
+    w = event_weights(raw)
     sim, dat = labels == 0, labels == 1
     print(f"  {sim.sum()} sim / {dat.sum()} data events")
 

@@ -38,7 +38,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import OmegaConf
 
 from evaluate_heldout import (
-    BinnedObservable, HeldoutCache, inclusive_jet_pt, run_flatten_logweights, run_jet_order,
+    BinnedObservable, HeldoutCache, event_weights, inclusive_jet_pt, run_flatten_logweights, run_inputs,
 )
 from src.datasets.wwbb import WWbbData, WWbbProcess
 from src.utils.utils import load_model
@@ -51,12 +51,12 @@ def predict_unfolder(run_dir, raw, sim, device, batch_size=16384):
     assert reader.get("holdout", None) == "exclude", (
         f"{run_dir} was not trained with dataset.reader.holdout=exclude"
     )
-    n_tok = 2 + reader.max_jets
+    n_tok, n_tok_z = 2 + reader.max_jets, 2 + (reader.get("max_jets_truth", None) or reader.max_jets)
     idx = torch.from_numpy(np.flatnonzero(sim))
 
     data = WWbbData(
-        x=raw.x[idx, :n_tok].clone(), z=raw.z[idx, :n_tok].clone(),
-        mask_x=raw.mask_x[idx, :n_tok].clone(), mask_z=raw.mask_z[idx, :n_tok].clone(),
+        x=raw.x[idx, :n_tok].clone(), z=raw.z[idx, :n_tok_z].clone(),
+        mask_x=raw.mask_x[idx, :n_tok].clone(), mask_z=raw.mask_z[idx, :n_tok_z].clone(),
         batch_size=[len(idx)],
     )
     for t in instantiate(cfg.dataset.process).transforms:
@@ -108,7 +108,7 @@ def main():
     heldout = HeldoutCache(first_cfg.dataset.reader)
     raw = heldout(args.obs_order)  # observables are defined in this jet ordering
     labels = raw.labels.numpy().astype(int)
-    w = raw.sample_logweights.exp().numpy().astype(np.float64)
+    w = event_weights(raw)
     sim, dat = labels == 0, labels == 1
     w_sim, w_dat = w[sim], w[dat]
     print(f"  {sim.sum()} sim / {dat.sum()} data events")
@@ -150,7 +150,7 @@ def main():
     for r in runs:
         print(f"Evaluating {r}")
         run_cfg = OmegaConf.load(os.path.join(r, ".hydra/config.yaml"))
-        lw = predict_unfolder(r, heldout(run_jet_order(run_cfg)), sim, args.device)
+        lw = predict_unfolder(r, heldout(**run_inputs(run_cfg)), sim, args.device)
         lw = lw.mean(0) if lw.ndim > 1 else lw
         lws[r] = lw
         results[r] = evaluate(w_sim * np.exp(lw))
