@@ -26,6 +26,13 @@ class UnfoldingData:
     labels: Optional[torch.Tensor] = None
     conds: Optional[torch.Tensor] = None
     sample_logweights: Optional[torch.Tensor] = None
+    # sign (+-1) of the event weights (sample_logweights hold log|w|); None = all positive
+    sample_sign: Optional[torch.Tensor] = None
+    # MC sample id per event (only filled on request, e.g. for background studies)
+    dsid: Optional[torch.Tensor] = None
+    event_number: Optional[torch.Tensor] = None
+    # efficiency/fake files: bit 0 pass_reco, bit 1 pass_truth, bit 2 fiducial
+    event_flags: Optional[torch.Tensor] = None
     replica_weights: Optional[torch.Tensor] = None
 
     @classmethod
