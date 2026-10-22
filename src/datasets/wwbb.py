@@ -134,22 +134,102 @@ def _met_to_cartesian(met, met_phi):
     return np.stack([met, px, py, np.zeros_like(met)], axis=-1)
 
 
-JET_ORDERS = ("pt", "dr3", "dr_all")
+JET_ORDERS = ("pt", "dr3", "dr_all", "btag", "btag4", "btag5", "btag6")
+
+# optional per-jet branches (only read when requested, so files without them still work)
+RECO_BTAG_BRANCHES = {
+    "pb": "jet_GN2v01_pb", "pc": "jet_GN2v01_pc", "pu": "jet_GN2v01_pu", "ptau": "jet_GN2v01_ptau",
+    "quantile": "jet_GN2v01_Continuous_quantile",
+}
+TRUTH_FLAVOUR_BRANCHES = {
+    "nghost_b": "particleLevel_PL_jet_nGhosts_bHadron",
+    "parton": "particleLevel_PL_jet_PartonTruthLabelID",
+}
+PCBT_BINS = (-1, 1, 2, 3, 4, 5, 6)  # -1: |eta| > 2.5 (not taggable), 1: untagged ... 6: tightest WP
+# jet_order="btag": reco jets count as b-tagged for PCBT bin >= PCBT_TAG_MIN
+# (bin >= 5 gives ~76% b-efficiency in the ttbar sample, i.e. ~ the 77% WP)
+PCBT_TAG_MIN = 5
+# GN2v01 b-discriminant D_b = ln(pb / (fc pc + ftau ptau + (1 - fc - ftau) pu)); the PCBT bins
+# are exact cuts on it (checked on sim_trk) at these edges, bins 2..5 lie between them
+DB_FC, DB_FTAU = 0.2, 0.01
+PCBT_DB_EDGES = (-1.340, -0.378, 0.844, 1.892, 2.669)
+
+# extra per-jet scalar channels, appended after [is_mu, is_met, is_jet]
+JET_EXTRA_DIMS = {
+    None: 0,
+    "btag_probs": 5,     # log pb, log pc, log pu, log ptau (scaled, 0 if not taggable), taggable
+    "btag_pcbt": len(PCBT_BINS),  # one-hot PCBT bin (calibratable)
+    # one-hot PCBT bin + position u in [0, 1] of D_b inside the closed bins 2..5 (0 in the open
+    # bins 1 and 6, whose D_b tails are generator dependent). The PCBT SFs in the event weight
+    # calibrate the bin populations; u is the uncalibrated within-bin shape
+    "btag_pcbt_u": len(PCBT_BINS) + 1,
+    "truth_flavour": 4,  # one-hot b (ghost B hadron), c, light (u/d/s/other), gluon
+}
 
 
-def _ordered_jets(arrays, branch_map, mu_eta, mu_phi, jet_order="pt"):
+def _jet_extra_fields(arrays, jet_extra):
+    """jagged per-jet branches needed for a jet_extra option"""
+    if jet_extra is None:
+        return {}
+    bm = TRUTH_FLAVOUR_BRANCHES if jet_extra == "truth_flavour" else RECO_BTAG_BRANCHES
+    keys = {"btag_probs": ("pb", "pc", "pu", "ptau", "quantile"), "btag_pcbt": ("quantile",),
+            "btag_pcbt_u": ("pb", "pc", "pu", "ptau", "quantile"),
+            "truth_flavour": ("nghost_b", "parton")}[jet_extra]
+    return {f"x_{k}": arrays[bm[k]] for k in keys}
+
+
+def _jet_extra_features(padded, jet_extra):
+    """(n_events, max_jets, JET_EXTRA_DIMS[jet_extra]) from padded per-jet fields"""
+    if jet_extra == "btag_probs":
+        taggable = (padded["x_quantile"] > 0).astype(np.float32)
+        logp = [np.log(np.clip(padded[f"x_{k}"], 1e-6, 1.0)) / 5.0 for k in ("pb", "pc", "pu", "ptau")]
+        return np.stack([lp * taggable for lp in logp] + [taggable], axis=-1)
+    if jet_extra in ("btag_pcbt", "btag_pcbt_u"):
+        q = padded["x_quantile"]
+        onehot = np.stack([(q == b).astype(np.float32) for b in PCBT_BINS], axis=-1)
+        if jet_extra == "btag_pcbt":
+            return onehot
+        with np.errstate(divide="ignore", invalid="ignore"):
+            db = np.log(padded["x_pb"] / (DB_FC * padded["x_pc"] + DB_FTAU * padded["x_ptau"]
+                                          + (1 - DB_FC - DB_FTAU) * padded["x_pu"]))
+        u = np.zeros_like(db, dtype=np.float32)
+        for b, lo, hi in zip((2, 3, 4, 5), PCBT_DB_EDGES[:-1], PCBT_DB_EDGES[1:]):
+            inside = q == b
+            u[inside] = np.clip((db[inside] - lo) / (hi - lo), 0.0, 1.0)
+        return np.concatenate([onehot, np.nan_to_num(u)[..., None]], axis=-1)
+    if jet_extra == "truth_flavour":
+        is_b = padded["x_nghost_b"] > 0
+        lab = np.abs(padded["x_parton"])
+        is_c = (lab == 4) & ~is_b
+        is_g = (lab == 21) & ~is_b
+        is_l = ~(is_b | is_c | is_g)
+        return np.stack([is_b, is_c, is_l, is_g], axis=-1).astype(np.float32)
+    raise ValueError(f"unknown jet_extra '{jet_extra}'")
+
+
+def _ordered_jets(arrays, branch_map, mu_eta, mu_phi, jet_order="pt", extra=None, btag_key=None):
     """Jagged jet collection (pt, eta, phi, e) in the requested order:
         "pt"     : as stored (pT-ordered)
         "dr3"    : the three pT-leading jets ordered by DeltaR to the muon,
                    all further jets kept in pT order behind them
         "dr_all" : all jets ordered by DeltaR to the muon (applied before
                    padding/truncation, so the max_jets CLOSEST jets are kept)
+        "btag"   : b-jets first, each group pT-ordered -- reco: PCBT bin
+                   >= PCBT_TAG_MIN (calibratable), truth: ghost-associated
+                   b hadron; `btag_key` is the per-jet tag decision.
+                   "btag4"/"btag5"/"btag6": same with reco PCBT bin >= 4/5/6
     Applied separately per level (reco jets vs. reco muon, truth jets vs.
     truth muon)."""
     assert jet_order in JET_ORDERS, f"unknown jet_order '{jet_order}'"
     jets = {k: arrays[branch_map[f"jet_{k}"]] for k in ("pt", "eta", "phi", "e")}
+    jets.update(extra or {})  # optional per-jet fields, reordered alongside
     if jet_order == "pt":
         return jets
+
+    if jet_order.startswith("btag"):
+        # tagged jets first; within each group the stored pT order is kept
+        idx = ak.argsort(-ak.values_astype(btag_key, np.int8), axis=1, stable=True)
+        return {k: v[idx] for k, v in jets.items()}
 
     dphi = jets["phi"] - ak.Array(mu_phi)
     dphi = (dphi + np.pi) % (2 * np.pi) - np.pi
@@ -165,7 +245,7 @@ def _ordered_jets(arrays, branch_map, mu_eta, mu_phi, jet_order="pt"):
 
 
 def _build_tokens(arrays, branch_map, max_jets, n_events, include_tagging=False, drop_invalid=False,
-                  jet_order="pt"):
+                  jet_order="pt", jet_extra=None):
     """Build (features, mask, valid) for one event collection at one
     level (reco/truth).
 
@@ -186,7 +266,7 @@ def _build_tokens(arrays, branch_map, max_jets, n_events, include_tagging=False,
     ALL features are finite.
     """
     n_tokens = 2 + max_jets
-    n_scalars = 3  # is_mu, is_met, is_jet
+    n_scalars = 3 + JET_EXTRA_DIMS[jet_extra]  # is_mu, is_met, is_jet [+ per-jet extras]
 
     mu_pt  = _get_object_field(arrays, branch_map["mu_pt"], scale=MEV_TO_GEV)
     mu_eta = _get_object_field(arrays, branch_map["mu_eta"])
@@ -200,7 +280,15 @@ def _build_tokens(arrays, branch_map, max_jets, n_events, include_tagging=False,
     met_4vec = _met_to_cartesian(met, met_phi)
     assert met_4vec.shape == (n_events, 4), f"met_4vec shape mismatch: {met_4vec.shape}"
 
-    jets = _ordered_jets(arrays, branch_map, mu_eta, mu_phi, jet_order)
+    btag_key = None
+    if jet_order.startswith("btag"):
+        if branch_map is PARTICLE_BRANCHES:
+            btag_key = arrays[TRUTH_FLAVOUR_BRANCHES["nghost_b"]] > 0
+        else:
+            tag_min = int(jet_order[4:]) if len(jet_order) > 4 else PCBT_TAG_MIN
+            btag_key = arrays[RECO_BTAG_BRANCHES["quantile"]] >= tag_min
+    jets = _ordered_jets(arrays, branch_map, mu_eta, mu_phi, jet_order,
+                         extra=_jet_extra_fields(arrays, jet_extra), btag_key=btag_key)
     n_jets = ak.num(jets["pt"]).to_numpy()
     jets_4vec = _to_cartesian(
         _pad(jets["pt"], max_jets, scale=MEV_TO_GEV),
@@ -222,6 +310,10 @@ def _build_tokens(arrays, branch_map, max_jets, n_events, include_tagging=False,
     scalars[:, 0, 0] = 1.0
     scalars[:, 1, 1] = 1.0
     scalars[:, 2:, 2] = 1.0
+    if jet_extra is not None:
+        padded = {k: _pad(v, max_jets) for k, v in jets.items() if k.startswith("x_")}
+        real_jet = (np.arange(max_jets)[None, :] < n_jets[:, None])[..., None]
+        scalars[:, 2:, 3:] = _jet_extra_features(padded, jet_extra) * real_jet
 
     features = np.concatenate([momenta, scalars], axis=-1)
 
@@ -382,7 +474,54 @@ def compute_flatten_table(path_sim, mode, out, max_jets=10, clip=20.0, n_bins=25
 HOLDOUT_BRANCH = "eventNumber"
 
 
-def _load_arrays(paths, columns, num=None, seed=42, holdout=None, holdout_mod=10):
+# requirements (pass_reco, pass_truth, fiducial) per event_selection, see
+# convert_to_parquet.convert_effake_to_parquet; fiducial implies pass_truth
+EVENT_SELECTIONS = {
+    "matched": (True, True, None),       # paired events (default, as for the old files)
+    "reco": (True, None, None),          # paired + fakes
+    "truth": (None, True, None),         # paired + misses
+    "all": (None, None, None),
+    "fid_reco": (True, None, True),      # reco events of the fiducial region (paired)
+    "nonfid_reco": (True, None, False),  # reco events outside it (fakes, paired non-fiducial)
+    "fid_truth": (None, None, True),     # fiducial particle-level events (paired + misses)
+    "fid_miss": (False, None, True),     # fiducial particle-level events without reco (misses)
+}
+# fiducial particle-level regions (on top of the particle-level selection of the
+# ntuples: >= 1 muon with pT > 25 GeV and |eta| < 2.5, >= 3 jets with pT > 20 GeV, |eta| < 4.5)
+#   "b1"   : >= 1 muon and >= 1 jet with a ghost-matched B hadron
+#   "reco" : the reco selection mirrored at particle level: mu+jets channel, muon pT >= 40 GeV,
+#            the three leading jets pT >= 40 GeV, >= 1 ghost-B jet with |eta| < 2.5 (b-tagging
+#            acceptance; reco: >= 1 b-tag at the 77% WP)
+#   "lowpt": the same with muon pT >= 10 GeV and jets >= 20 GeV (signal-only lowpt ntuples, whose
+#            ntuple selection applies the same cuts at reco level; effective thresholds 25 / 20 GeV)
+FIDUCIAL_DEFS = {
+    "b1": dict(mujets=False, mu_pt=0.0, n_lead=0, lead_jet_pt=0.0, b_eta=np.inf),
+    "reco": dict(mujets=True, mu_pt=40.0, n_lead=3, lead_jet_pt=40.0, b_eta=2.5),
+    "lowpt": dict(mujets=True, mu_pt=10.0, n_lead=3, lead_jet_pt=20.0, b_eta=2.5),
+}
+FIDUCIAL_COLUMNS = ("particleLevel_PL_mu_pt", "particleLevel_PL_jet_pt", "particleLevel_PL_jet_eta",
+                    "particleLevel_PL_jet_nGhosts_bHadron", "particleLevel_PL_pass_mujets_NOSYS")
+FLAG_COLUMNS = ("pass_reco", "pass_truth", "fiducial")
+
+
+def fiducial_mask(arrays, definition="b1"):
+    """particle-level fiducial region per event (FIDUCIAL_DEFS); needs pass_truth and FIDUCIAL_COLUMNS"""
+    d = FIDUCIAL_DEFS[definition]
+    mu_pt = arrays["particleLevel_PL_mu_pt"] * MEV_TO_GEV
+    jet_pt = ak.sort(arrays["particleLevel_PL_jet_pt"] * MEV_TO_GEV, ascending=False)
+    is_b = (arrays["particleLevel_PL_jet_nGhosts_bHadron"] > 0) & (abs(arrays["particleLevel_PL_jet_eta"]) < d["b_eta"])
+    ok = ak.to_numpy(arrays["pass_truth"]).astype(bool)
+    ok &= ak.to_numpy(ak.sum(mu_pt >= d["mu_pt"], axis=1) >= 1)
+    ok &= ak.to_numpy(ak.sum(is_b, axis=1) >= 1)
+    if d["n_lead"]:
+        ok &= ak.to_numpy(ak.fill_none(ak.pad_none(jet_pt, d["n_lead"])[:, d["n_lead"] - 1], -1.0) >= d["lead_jet_pt"])
+    if d["mujets"]:
+        ok &= ak.to_numpy(arrays["particleLevel_PL_pass_mujets_NOSYS"]).astype(bool)
+    return ok
+
+
+def _load_arrays(paths, columns, num=None, seed=42, holdout=None, holdout_mod=10, event_selection="matched",
+                 split_half=None, fiducial="b1"):
     """Load one or more parquet files as a single Awkward Array,
     optionally drawing a random subset of `num` events uniformly
     across ALL files rather than taking the first `num` events.
@@ -394,6 +533,17 @@ def _load_arrays(paths, columns, num=None, seed=42, holdout=None, holdout_mod=10
         "exclude" : drop the held-out events (training pool)
         "only"    : keep only the held-out events (evaluation set)
 
+    `event_selection` (see EVENT_SELECTIONS) applies to files with
+    pass_reco / pass_truth flags (efficiency/fake ntuples; files without
+    them contain paired events only) and is applied before holdout and
+    subsampling. For such files the returned array also has the per-event
+    flags pass_reco, pass_truth and fiducial.
+
+    `split_half` (0 / 1) keeps only the events with
+    (eventNumber // holdout_mod) % 2 == split_half, e.g. for closure tests
+    with statistically independent halves (both halves keep held-out events);
+    compensated in weight_scale like the subsampling.
+
     Returns
     -------
     arrays : ak.Array
@@ -403,7 +553,12 @@ def _load_arrays(paths, columns, num=None, seed=42, holdout=None, holdout_mod=10
         weights in the subsample remains an unbiased estimator of the
         full-sample weight sum (total counted before any holdout split).
     """
-    read_columns = columns + [HOLDOUT_BRANCH] * (holdout is not None)
+    has_flags = {"pass_reco", "pass_truth"} <= _available_columns(paths)
+    need_reco, need_truth, need_fid = EVENT_SELECTIONS[event_selection]
+    flag_inputs = ["pass_reco", "pass_truth"] + list(FIDUCIAL_COLUMNS)
+    read_columns = list(dict.fromkeys(columns + [HOLDOUT_BRANCH] * (holdout is not None or split_half is not None)
+                                      + flag_inputs * has_flags))
+    out_columns = list(columns) + (list(FLAG_COLUMNS) if has_flags else [])
     if len(paths) == 1:
         arrays = ak.from_parquet(paths[0], columns=read_columns)
     else:
@@ -411,7 +566,24 @@ def _load_arrays(paths, columns, num=None, seed=42, holdout=None, holdout_mod=10
             [ak.from_parquet(p, columns=read_columns) for p in paths]
         )
 
+    if has_flags:
+        arrays = ak.with_field(arrays, fiducial_mask(arrays, fiducial), "fiducial")
+        sel = np.ones(len(arrays), dtype=bool)
+        for flag, need in (("pass_reco", need_reco), ("pass_truth", need_truth), ("fiducial", need_fid)):
+            if need is not None:
+                sel &= ak.to_numpy(arrays[flag]).astype(bool) == need
+        log.info(f"  event_selection='{event_selection}': {sel.sum()} / {len(arrays)} events")
+        arrays = arrays[sel]
+    elif event_selection != "matched":
+        raise ValueError(f"event_selection='{event_selection}' needs files with pass_reco/pass_truth flags "
+                         f"(converter.py effake_sim / effake_pseudodata)")
+
     total = len(arrays)
+
+    if split_half is not None:
+        half = (ak.to_numpy(arrays[HOLDOUT_BRANCH]) // holdout_mod) % 2
+        arrays = arrays[half == split_half]
+        log.info(f"  split_half={split_half}: {len(arrays)} / {total} events")
 
     if holdout is not None:
         is_holdout = ak.to_numpy(arrays[HOLDOUT_BRANCH]) % holdout_mod == 0
@@ -422,11 +594,11 @@ def _load_arrays(paths, columns, num=None, seed=42, holdout=None, holdout_mod=10
                 arrays = arrays[is_holdout]
             case _:
                 raise ValueError(f"Unknown holdout mode '{holdout}'")
-        arrays = arrays[columns]
         log.info(
             f"  holdout='{holdout}' (eventNumber % {holdout_mod} == 0): "
             f"{len(arrays)} / {total} events"
         )
+    arrays = arrays[list(dict.fromkeys(out_columns))]
 
     weight_scale = total / len(arrays)
     pool = len(arrays)
@@ -474,6 +646,20 @@ class WWbbData(UnfoldingData):
         holdout_mod: int = 10,
         jet_order: str = "pt",
         flatten_table: Optional[str] = None,
+        reco_btag: Optional[str] = None,
+        truth_flavour: bool = False,
+        max_jets_truth: Optional[int] = None,
+        signed_weights: bool = False,
+        keep_dsid: bool = False,
+        event_selection: str = "matched",
+        keep_event_number: bool = False,
+        swap_levels: bool = False,
+        event_selection_sim: Optional[str] = None,
+        event_selection_data: Optional[str] = None,
+        split_half_sim: Optional[int] = None,
+        split_half_data: Optional[int] = None,
+        weight_level: str = "reco",
+        fiducial: str = "b1",
     ):
         """
         path_data may point at either Herwig pseudodata (MC, has truth +
@@ -488,21 +674,49 @@ class WWbbData(UnfoldingData):
         jet_order: "pt" (default), "dr3" or "dr_all" -- see _ordered_jets;
         applied to reco and truth jets alike.
 
+        reco_btag: None, "probs" (raw GN2 pb/pc/pu/ptau, uncalibrated) or
+        "pcbt" (one-hot PCBT bins, calibratable) or "pcbt_u" (PCBT one-hot + D_b
+        position inside the closed bins 2..5) as extra per-jet reco inputs.
+        truth_flavour: per-jet truth flavour one-hot (b/c/light/gluon from
+        nGhosts_bHadron and PartonTruthLabelID) in the particle-level tokens.
+        max_jets_truth: number of particle-level jet tokens (default: max_jets),
+        e.g. 3 reco jets but 10 particle-level jets.
+        signed_weights: keep the sign of negative MC weights (sample_sign);
+        otherwise |w| is used (sample_logweights always hold log|w|).
+        keep_dsid: also return the per-event MC sample id (field dsid).
+        event_selection: which events of efficiency/fake files to use (see
+        EVENT_SELECTIONS / _load_arrays); event_selection_sim / _data override
+        it per population. Fakes get empty particle-level tokens (mask_z False),
+        misses empty reco tokens (mask_x False); flags in event_flags.
+        split_half_sim / _data: (eventNumber // holdout_mod) % 2 half (closure tests).
+        weight_level: "reco" (weight_total_NOSYS) or "truth" (weight_truth_NOSYS,
+        the particle-level weight of the efficiency/fake files; MC only).
+        fiducial: particle-level fiducial region of the fid_* selections (FIDUCIAL_DEFS).
+        keep_event_number: also return eventNumber per event (field event_number).
+        swap_levels: exchange reco and particle level (x <-> z), e.g. to train a
+        classifier on particle-level events (Herwig vs Pythia prior reweighting).
+
         flatten_table: optional .npz from compute_flatten_table; multiplies
         the SIM event weights by the truth-level flattening factor f(z)
         (data/pseudodata unchanged).
         """
+        assert weight_level in ("reco", "truth"), weight_level
         if flatten_table is not None:
             assert jet_order == "pt", "flattening tables are defined for pT-ordered jets"
+        assert reco_btag in (None, "probs", "pcbt", "pcbt_u"), f"unknown reco_btag '{reco_btag}'"
+        reco_extra = None if reco_btag is None else f"btag_{reco_btag}"
+        truth_extra = "truth_flavour" if truth_flavour else None
         if num is not None:
             if num_sim is None:
                 num_sim = num
             if num_data is None:
                 num_data = num
 
+        if max_jets_truth is None:
+            max_jets_truth = max_jets
         batch_size = 0
         tensor_kwargs = defaultdict(list)
-        n_tokens = 2 + max_jets
+        n_tokens_z = 2 + max_jets_truth
         raw_weights = []
         flatten_logw = [0.0, 0.0]
 
@@ -519,14 +733,29 @@ class WWbbData(UnfoldingData):
             log.info(f"[{label}] has_weight={has_weight}, has_truth={has_truth}")
 
             columns = _needed_columns(RECO_BRANCHES, include_weight=has_weight)
+            if reco_btag is not None or jet_order.startswith("btag"):
+                columns += list(RECO_BTAG_BRANCHES.values())
             if has_truth:
                 columns += _needed_columns(PARTICLE_BRANCHES)
+                if truth_flavour or jet_order.startswith("btag"):
+                    columns += list(TRUTH_FLAVOUR_BRANCHES.values())
+            if keep_dsid:
+                columns.append("dsid")
+            if keep_event_number:
+                columns.append("eventNumber")
             columns = list(dict.fromkeys(columns))
 
+            sel_i = (event_selection_sim if i == 0 else event_selection_data) or event_selection
+            if weight_level == "truth" and has_weight:
+                columns.append("weight_truth_NOSYS")
             arrays, weight_scale = _load_arrays(
                 paths, columns, num=num_i, seed=seed,
-                holdout=holdout, holdout_mod=holdout_mod,
+                holdout=holdout, holdout_mod=holdout_mod, event_selection=sel_i,
+                split_half=split_half_sim if i == 0 else split_half_data, fiducial=fiducial,
             )
+            flags = None
+            if "pass_reco" in arrays.fields:
+                flags = {k: ak.to_numpy(arrays[k]).astype(bool) for k in FLAG_COLUMNS}
             n_events = len(arrays)
             log.info(f"[{label}] loaded {n_events} events")
 
@@ -534,21 +763,31 @@ class WWbbData(UnfoldingData):
             features_x, mask_x, _ = _build_tokens(
                 arrays, RECO_BRANCHES, max_jets, n_events,
                 include_tagging=include_tagging, drop_invalid=False,
-                jet_order=jet_order,
+                jet_order=jet_order, jet_extra=reco_extra,
             )
 
             # ---------------- PARTICLE LEVEL ----------------
             if has_truth:
                 features_z, mask_z, valid_z = _build_tokens(
-                    arrays, PARTICLE_BRANCHES, max_jets, n_events,
+                    arrays, PARTICLE_BRANCHES, max_jets_truth, n_events,
                     include_tagging=False, drop_invalid=True,
-                    jet_order=jet_order,
+                    jet_order=jet_order, jet_extra=truth_extra,
                 )
                 keep_mask = valid_z
             else:
-                features_z = torch.zeros((n_events, n_tokens, 4 + 3))  # 4-vec + is_mu/is_met/is_jet
-                mask_z = torch.zeros((n_events, n_tokens), dtype=torch.bool)
+                # 4-vec + is_mu/is_met/is_jet (+ per-jet extras)
+                features_z = torch.zeros((n_events, n_tokens_z, 4 + 3 + JET_EXTRA_DIMS[truth_extra]))
+                mask_z = torch.zeros((n_events, n_tokens_z), dtype=torch.bool)
                 keep_mask = torch.ones(n_events, dtype=torch.bool)
+
+            if flags is not None:
+                # fakes: no particle-level event, misses: no reco event -> empty tokens
+                fake = torch.from_numpy(~flags["pass_truth"])
+                miss = torch.from_numpy(~flags["pass_reco"])
+                if has_truth:
+                    keep_mask = keep_mask | fake
+                mask_z[fake] = False
+                mask_x[miss] = False
 
             n_kept = keep_mask.sum().item()
             if n_kept < n_events:
@@ -572,9 +811,18 @@ class WWbbData(UnfoldingData):
             tensor_kwargs["mask_x"].append(mask_x)
             tensor_kwargs["z"].append(features_z)
             tensor_kwargs["mask_z"].append(mask_z)
+            if keep_dsid:
+                tensor_kwargs["dsid"].append(torch.from_numpy(ak.to_numpy(arrays["dsid"]).astype(np.int64))[keep_mask])
+            if flags is not None:
+                bits = flags["pass_reco"] * 1 + flags["pass_truth"] * 2 + flags["fiducial"] * 4
+                tensor_kwargs["event_flags"].append(torch.from_numpy(bits.astype(np.int64))[keep_mask])
+            if keep_event_number:
+                tensor_kwargs["event_number"].append(
+                    torch.from_numpy(ak.to_numpy(arrays["eventNumber"]).astype(np.int64))[keep_mask])
 
             if has_weight:
-                w = ak.to_numpy(arrays[RECO_BRANCHES["weight"]]).astype(np.float32)
+                w_branch = "weight_truth_NOSYS" if weight_level == "truth" else RECO_BRANCHES["weight"]
+                w = ak.to_numpy(arrays[w_branch]).astype(np.float32)
             else:
                 w = np.ones(n_events, dtype=np.float32)
             w = w[keep_mask.numpy()]
@@ -612,9 +860,14 @@ class WWbbData(UnfoldingData):
         for w, lf in zip(normalized_weights, flatten_logw):
             logw = np.log(np.abs(w) + 1e-12) + lf
             tensor_kwargs["sample_logweights"].append(torch.from_numpy(logw).float())
+            if signed_weights:
+                tensor_kwargs["sample_sign"].append(torch.from_numpy(np.where(w < 0, -1.0, 1.0)).float())
 
         for k in tensor_kwargs:
             tensor_kwargs[k] = torch.cat(tensor_kwargs[k], dim=0)
+        if swap_levels:
+            tensor_kwargs["x"], tensor_kwargs["z"] = tensor_kwargs["z"], tensor_kwargs["x"]
+            tensor_kwargs["mask_x"], tensor_kwargs["mask_z"] = tensor_kwargs["mask_z"], tensor_kwargs["mask_x"]
 
         return cls(batch_size=[batch_size], device=device, **tensor_kwargs)
 
