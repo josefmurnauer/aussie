@@ -1,4 +1,7 @@
+import glob
 import os
+import re
+
 import numpy as np
 import awkward as ak
 import uproot
@@ -147,3 +150,238 @@ def convert_root_to_parquet(
         f"Done: {chunk_idx_global} parquet files, "
         f"{total_events} total events -> {output_dir}"
     )
+
+
+# ----------------------------------------------------------------------------
+# Efficiency / fake ntuples (FastFrames ntuples_config_effake.yml)
+# ----------------------------------------------------------------------------
+#
+# Every event of the reco tree (paired or not) and every particle-level event
+# without a reco partner, one row each, with
+#   pass_reco  : passes the reco selection (event from the reco tree)
+#   pass_truth : passes the particle-level selection (has a particle-level event)
+#     matched : pass_reco & pass_truth
+#     fake    : pass_reco & ~pass_truth  (particle-level vectors empty, scalars 0)
+#     miss    : ~pass_reco & pass_truth  (reco vectors empty, reco scalars NaN/0)
+#   weight_total_NOSYS : reco event weight (0 for misses)
+#   weight_truth_NOSYS : particle-level weight = PL_weight_mc * xsec * lumi / sumw
+#                        (0 for fakes)
+
+EFFAKE_RECO_EXTRA = [
+    "PL_isMatched",
+    # weight components (weight_total = product x xsec x lumi / sumw)
+    "weight_mc_NOSYS", "weight_pileup_NOSYS", "weight_jvt_effSF_NOSYS", "globalTriggerEffSF_NOSYS",
+    "weight_leptonSF_tight_NOSYS", "weight_ftag_effSF_GN2v01_Continuous_NOSYS",
+    # fixed-cut b-tagging decisions
+    "jet_select_GN2v01_FixedCutBEff_65", "jet_select_GN2v01_FixedCutBEff_70",
+    "jet_select_GN2v01_FixedCutBEff_77", "jet_select_GN2v01_FixedCutBEff_85",
+    "jet_select_GN2v01_FixedCutBEff_90",
+]
+EFFAKE_PARTICLE_EXTRA = [
+    "particleLevel_PL_jet_nGhosts_cHadron", "particleLevel_PL_jet_HadronConeExclTruthLabelID",
+    "particleLevel_PL_mu_origin", "particleLevel_PL_mu_type",
+    "particleLevel_PL_pass_mujets_NOSYS", "particleLevel_PL_pass_ejets_NOSYS",
+]
+RECO_SF_BRANCHES = (
+    "weight_mc_NOSYS", "weight_pileup_NOSYS", "weight_jvt_effSF_NOSYS", "globalTriggerEffSF_NOSYS",
+    "weight_leptonSF_tight_NOSYS", "weight_ftag_effSF_GN2v01_Continuous_NOSYS",
+)
+MISS_SKIMS = ("none", "mu", "mu_b")
+
+
+def normalisation_from_metadata(dsid, filelist, sum_of_weights, xsec_file, lumi):
+    """xsec * genFiltEff * kFactor * lumi / sumw, as FastFrames computes it (the
+    e-tag of the input files picks the cross-section row)"""
+    etag = None
+    for line in open(filelist):
+        d, _, _, path = line.split()
+        if int(d) == dsid:
+            m = re.search(r"\.(e\d+)_", os.path.basename(os.path.dirname(path)))
+            etag = m.group(1) if m else None
+            break
+    sumw = None
+    for line in open(sum_of_weights):
+        p = line.split()
+        if int(p[0]) == dsid and p[3] == "NOSYS":
+            sumw = float(p[4])
+    rows = [l.split() for l in open(xsec_file) if l.split() and l.split()[0] == str(dsid)]
+    row = next((r for r in rows if r[-1] == etag), rows[0] if rows else None)
+    if sumw is None or row is None:
+        raise RuntimeError(f"no metadata for dsid {dsid} (sumw={sumw}, xsec rows={len(rows)})")
+    xsec, filt, kfac = float(row[2]), float(row[3]), float(row[4])
+    return xsec * filt * kfac * lumi / sumw
+
+
+def _normalisation_from_reco(chunk):
+    """weight_total / (weight_mc x SFs): constant per DSID"""
+    sf = np.ones(len(chunk))
+    for b in RECO_SF_BRANCHES:
+        sf = sf * ak.to_numpy(chunk[b]).astype(np.float64)
+    ok = sf != 0
+    if not ok.any():
+        return None
+    return float(np.median(ak.to_numpy(chunk["weight_total_NOSYS"]).astype(np.float64)[ok] / sf[ok]))
+
+
+def _empty_like(template, n):
+    """n placeholder entries with the type of a template field: empty lists for
+    jagged fields, NaN for floating-point and 0 for integer/bool scalars"""
+    layout = ak.type(template).content
+    if isinstance(layout, ak.types.ListType) or isinstance(layout, ak.types.OptionType) and \
+            isinstance(layout.content, ak.types.ListType):
+        inner = ak.to_numpy(ak.flatten(template[:0], axis=None)).dtype
+        return ak.unflatten(np.zeros(0, dtype=inner), np.zeros(n, dtype=np.int64))
+    dt = ak.to_numpy(template[:1]).dtype if len(template) else np.dtype(np.float32)
+    return np.full(n, np.nan, dtype=dt) if np.issubdtype(dt, np.floating) else np.zeros(n, dtype=dt)
+
+
+def _leading_bjet(pt, eta, phi, e, nghosts):
+    """PL_bjet1_* as defined in the FastFrames custom class (leading jet with an
+    odd number of ghost B hadrons; pT/E in GeV, pT = -0.999 and NaN otherwise if none)"""
+    idx = ak.firsts(ak.local_index(pt)[(nghosts % 2) != 0])  # None without b-jet
+    has = ak.to_numpy(~ak.is_none(idx))
+    sel = lambda x: ak.to_numpy(ak.fill_none(ak.firsts(x[ak.singletons(idx)]), np.nan)).astype(np.float64)
+    return {
+        "PL_bjet1_pt_GEV_NOSYS": np.where(has, sel(pt) / 1e3, -0.999),
+        "PL_bjet1_eta_NOSYS": np.where(has, sel(eta), np.nan),
+        "PL_bjet1_phi_NOSYS": np.where(has, sel(phi), np.nan),
+        "PL_bjet1_e_NOSYS": np.where(has, sel(e) / 1e3, np.nan),
+    }
+
+
+def _event_id(run, event):
+    """one uint64 key per (runNumber, eventNumber)"""
+    event = np.asarray(event).astype(np.uint64)
+    assert (event < np.uint64(1 << 40)).all(), "eventNumber too large for the (run, event) key"
+    return np.asarray(run).astype(np.uint64) * np.uint64(1 << 40) + event
+
+
+def convert_effake_to_parquet(
+    files: list[dict],
+    output_dir: str,
+    metadata: dict,
+    miss_skim: str = "mu_b",
+    step_size: str = "1 GB",
+):
+    """
+    Convert efficiency/fake ntuples (reco tree incl. unpaired events with
+    PL_isMatched, plus the full "particle" tree) into parquet with the
+    pass_reco / pass_truth flags and both event weights (see above).
+
+    miss_skim selects which particle-level-only events are written:
+      "none" : all of them
+      "mu"   : >= 1 particle-level muon (the mu+jets channel)
+      "mu_b" : >= 1 particle-level muon and >= 1 jet with a ghost-matched B hadron
+               (default; the reco selection requires a b-tag, and without a b-jet
+               requirement the particle level is dominated by W+jets)
+    metadata: dict(filelist, sum_of_weights, xsec_file, lumi) for DSIDs without reco events.
+    """
+    assert miss_skim in MISS_SKIMS, miss_skim
+    os.makedirs(output_dir, exist_ok=True)
+    reco_branches = list(dict.fromkeys(RECO_BRANCHES + PARTICLE_BRANCHES + EFFAKE_RECO_EXTRA + EFFAKE_PARTICLE_EXTRA))
+    pl_fields = [b for b in PARTICLE_BRANCHES + EFFAKE_PARTICLE_EXTRA if b.startswith("particleLevel_")]
+    summary = []
+
+    for finfo in files:
+        path, dsid = finfo["path"], finfo["dsid"]
+        process = DSID_TO_PROCESS.get(dsid, f"dsid{dsid}")
+        # resumable: a marker per finished input file; outputs of an unfinished one are rewritten
+        marker = os.path.join(output_dir, f".done_{dsid}")
+        if os.path.exists(marker):
+            print(f"Skipping {path} (done)", flush=True)
+            continue
+        for old in glob.glob(os.path.join(output_dir, f"{process}_{dsid}_*.parquet")):
+            os.remove(old)
+        print(f"Processing {path}  (dsid={dsid}, process={process})", flush=True)
+        f = uproot.open(path)
+        available = set(f["reco"].keys())
+        branches = [b for b in reco_branches if b in available]
+        missing = sorted(set(reco_branches) - available)
+        if missing:
+            print(f"  not in reco tree (skipped): {missing}")
+
+        # ---- reco tree: matched + fakes
+        norm, template, reco_keys = None, None, []
+        counts = dict(matched=0, fake=0, miss=0, miss_skimmed=0)
+        for i, chunk in enumerate(uproot.iterate(f"{path}:reco", expressions=branches, step_size=step_size, library="ak")):
+            n = len(chunk)
+            if n == 0:
+                continue
+            if norm is None:
+                norm = _normalisation_from_reco(chunk)
+            matched = ak.to_numpy(chunk["PL_isMatched"]).astype(bool)
+            w_pl = ak.to_numpy(chunk["particleLevel_PL_weight_mc_NOSYS"]).astype(np.float64)
+            chunk = ak.with_field(chunk, np.ones(n, dtype=bool), "pass_reco")
+            chunk = ak.with_field(chunk, matched, "pass_truth")
+            chunk = ak.with_field(chunk, np.where(matched, w_pl * (norm or 0.0), 0.0).astype(np.float32), "weight_truth_NOSYS")
+            chunk = ak.with_field(chunk, np.full(n, dsid, dtype=np.int32), "dsid")
+            chunk = chunk[[k for k in chunk.fields if k != "PL_isMatched"]]
+            if template is None:
+                template = chunk[:1]
+            reco_keys.append(_event_id(ak.to_numpy(chunk["runNumber"]), ak.to_numpy(chunk["eventNumber"])))
+            ak.to_parquet(chunk, os.path.join(output_dir, f"{process}_{dsid}_reco_{i:05d}.parquet"))
+            counts["matched"] += int(matched.sum())
+            counts["fake"] += int((~matched).sum())
+
+        if norm is None:
+            norm = normalisation_from_metadata(dsid, **metadata)
+            print(f"  no reco events: normalisation {norm:.6g} from metadata")
+        else:
+            print(f"  normalisation (xsec x lumi / sumw) {norm:.6g}")
+        # sorted reco event keys -> membership test for the particle tree
+        reco_id = np.sort(np.concatenate(reco_keys)) if reco_keys else np.zeros(0, dtype=np.uint64)
+
+        # ---- particle tree: misses (no reco partner)
+        pl_branches = ["eventNumber", "runNumber"] + [b.replace("particleLevel_", "") for b in pl_fields]
+        pl_available = set(f["particle"].keys())
+        pl_branches = [b for b in pl_branches if b in pl_available]
+        for i, chunk in enumerate(uproot.iterate(f"{path}:particle", expressions=pl_branches, step_size=step_size, library="ak")):
+            if len(chunk) == 0:
+                continue
+            ev = _event_id(ak.to_numpy(chunk["runNumber"]), ak.to_numpy(chunk["eventNumber"]))
+            if len(reco_id):
+                is_miss = reco_id[np.clip(np.searchsorted(reco_id, ev), 0, len(reco_id) - 1)] != ev
+            else:
+                is_miss = np.ones(len(ev), dtype=bool)
+            keep = is_miss.copy()
+            if miss_skim in ("mu", "mu_b"):
+                keep &= ak.to_numpy(ak.num(chunk["PL_mu_pt"]) > 0)
+            if miss_skim == "mu_b":
+                keep &= ak.to_numpy(ak.sum(chunk["PL_jet_nGhosts_bHadron"] > 0, axis=1) >= 1)
+            counts["miss"] += int(is_miss.sum())
+            counts["miss_skimmed"] += int(keep.sum())
+            chunk = chunk[keep]
+            n = len(chunk)
+            if n == 0:
+                continue
+            fields = {}
+            if template is not None:  # reco fields: placeholders with the reco types
+                for k in template.fields:
+                    fields[k] = _empty_like(template[k], n)
+            for b in pl_fields:
+                src = b.replace("particleLevel_", "")
+                if src in chunk.fields:
+                    fields[b] = chunk[src]
+            fields.update(_leading_bjet(chunk["PL_jet_pt"], chunk["PL_jet_eta"], chunk["PL_jet_phi"],
+                                        chunk["PL_jet_e"], chunk["PL_jet_nGhosts_bHadron"]))
+            fields["eventNumber"] = ak.to_numpy(chunk["eventNumber"])
+            fields["runNumber"] = ak.to_numpy(chunk["runNumber"])
+            for k in ("weight_total_NOSYS", "weight_total_squared_NOSYS") + RECO_SF_BRANCHES:
+                fields[k] = np.zeros(n, dtype=np.float32)
+            fields["pass_reco"] = np.zeros(n, dtype=bool)
+            fields["pass_truth"] = np.ones(n, dtype=bool)
+            fields["weight_truth_NOSYS"] = (ak.to_numpy(chunk["PL_weight_mc_NOSYS"]).astype(np.float64) * norm).astype(np.float32)
+            fields["dsid"] = np.full(n, dsid, dtype=np.int32)
+            order = list(template.fields) if template is not None else list(fields)
+            order += [k for k in fields if k not in order]
+            out = ak.zip({k: fields[k] for k in order}, depth_limit=1)
+            ak.to_parquet(out, os.path.join(output_dir, f"{process}_{dsid}_miss_{i:05d}.parquet"))
+        summary.append((dsid, counts))
+        with open(marker, "w") as m:
+            m.write(" ".join(f"{k}={v}" for k, v in counts.items()) + f" norm={norm}\n")
+        print(f"  matched {counts['matched']}, fakes {counts['fake']}, misses {counts['miss']} "
+              f"(written with skim '{miss_skim}': {counts['miss_skimmed']})", flush=True)
+
+    print("\nSummary (events): dsid, matched, fakes, misses (all / written)")
+    for dsid, c in summary:
+        print(f"  {dsid}: {c['matched']:10d} {c['fake']:10d} {c['miss']:11d} / {c['miss_skimmed']:10d}")
