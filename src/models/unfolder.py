@@ -107,6 +107,8 @@ class KernelUnfolder(Unfolder):
         # sample weights
         if batch.sample_logweights is not None:
             loss_reg = loss_reg * batch.sample_logweights.exp().unsqueeze(-1)
+            if batch.sample_sign is not None:
+                loss_reg = loss_reg * batch.sample_sign.unsqueeze(-1)
 
         # compute kernel matrix K (N,N)
         # assert not self.lowlevel
@@ -203,6 +205,8 @@ class AutoDiffUnfolder(Unfolder):
             # sample weights
             if batch.sample_logweights is not None:
                 loss_reg = loss_reg * batch.sample_logweights.exp()
+            if batch.sample_sign is not None:
+                loss_reg = loss_reg * batch.sample_sign
 
             if self.norm == "l2_unbiased":
                 # The squared norm of a batch-AVERAGED gradient is biased:
@@ -326,6 +330,8 @@ class OmniFolder(Unfolder):
         # sample weights
         if batch.sample_logweights is not None:
             loss_reg = loss_reg * batch.sample_logweights.exp()
+        if batch.sample_sign is not None:
+            loss_reg = loss_reg * batch.sample_sign
 
         # average
         batch_dim = (0, 1) if self.ensembled else 0

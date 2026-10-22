@@ -46,6 +46,8 @@ class Classifier(Model):
         # sample weights
         if batch.sample_logweights is not None:
             sample_weights = batch.sample_logweights.exp()
+            if batch.sample_sign is not None:
+                sample_weights = sample_weights * batch.sample_sign
             loss_dat = loss_dat * sample_weights[~mask_sim]
             loss_sim = loss_sim * sample_weights[mask_sim]
 
