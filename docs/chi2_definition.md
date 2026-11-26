@@ -48,3 +48,14 @@ systematic bands to the variance.
 - Not rerun: evaluate_effake / plot_effake_clean / bkg_subtraction_test / compare_orderings
   (only imports + an undefined-name scan); `explicit_abs`, `paired_abs` and multi-repeat curves
   will change when rerun.
+
+## Follow-up commits of 2026-11-26
+
+- Classifier loss sums both classes over one common count: it learns W_dat/W_sim independent of
+  N_dat/N_sim (tests/test_classifier_loss.py). Takes effect for newly trained classifiers.
+- Weights (src/utils/weights.py): signed MC weights everywhere (`event_weights`); members of an
+  ensemble / repeats combined by the arithmetic mean of the weights (`mean_logweight`), which keeps
+  their mean yield (the geometric mean lowered it by 0.074 % on 7 members of r40_path_epochs).
+- evaluate_heldout.py: per-run held-out inputs; iterated runs start from nu_{k-1} w.
+- Regeneration status: runs/heldout_eval/_regen_2026-11-26/README.md (most effake/bkg outputs are
+  blocked by purged run configs and input files).
