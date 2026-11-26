@@ -33,7 +33,12 @@ dependencies:
       - tqdm>=4.41.0
       - PyYAML>=5.4
       - awkward0>=0.15.5
-      - uproot>=4.2.0,<5.2.0
+      # uproot 5.1 fails with numpy 2 (OverflowError in its cursor); 5.7.x reads the large
+      # FastFrames ntuples extremely slowly and cuts different chunks. 5.3.10-5.6.9 give the same
+      # parquet files as the October conversions (tested 2026-11-26); weaver-core's uproot<5.2 pin
+      # is ignored on purpose (weaver is not imported anywhere).
+      - uproot>=5.6,<5.7
+      - cramjam
       - awkward>=1.8.0
       - vector>=0.9.0
       - lz4>=3.1.0
