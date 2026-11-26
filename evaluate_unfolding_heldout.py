@@ -15,7 +15,7 @@ Per run (unfolded weight w(z) = w_sim * exp(lw_z) on held-out sim):
 Fluctuation study, from the run naming unfrep_<arch>_cls<k>_rep<j>:
   - "cls-varied"  : unf rep 1 on each classifier k (step-1 + step-2 spread)
   - "unf-varied"  : classifier 1, unf reps j     (step-2 spread only)
-  - ensembles (mean log weight) of both groups
+  - ensembles (arithmetic mean of the weights, src.utils.weights.mean_logweight) of both groups
   - per-bin relative spread of the (absolute-yield) truth histograms across
     each group's members, compared to the per-bin bootstrap stat. error
     (fluctuations.pdf)
@@ -167,7 +167,7 @@ def main():
     for g, members in groups.items():
         if len(members) > 1:
             results[f"{g} [ensemble x{len(members)}]"] = evaluate(
-                w_sim * np.exp(np.mean([lws[m] for m in members], 0)))
+                w_sim * np.exp(mean_logweight([lws[m] for m in members])))  # arithmetic mean of nu
 
     # ------------------------------------------------------------------
     # report
