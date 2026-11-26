@@ -3,6 +3,7 @@ import torch.nn.functional as F
 
 from src.models.base_model import Model
 from src.datasets import UnfoldingData
+from src.utils.weights import mean_logweight
 
 
 class Classifier(Model):
@@ -70,9 +71,13 @@ class Classifier(Model):
             loss_dat = loss_dat * replica_w[..., ~mask_sim]
             loss_sim = loss_sim * replica_w[..., mask_sim]
 
-        # average loss
-        mean_dims = (0, 1) if self.ensembled else 0
-        loss = (loss_dat.mean(mean_dims) + loss_sim.mean(mean_dims)) / 2
+        # sum over the events of both classes over ONE common count (not a per-class mean): the
+        # optimum is then R(x) = sum_dat w / sum_sim w at x, the ratio of weighted YIELDS, whatever
+        # N_dat / N_sim are (a per-class mean learns (W_dat/N_dat) / (W_sim/N_sim)); for
+        # N_dat == N_sim the expected loss equals the former (mean_dat + mean_sim) / 2
+        loss = (loss_dat.sum(-1) + loss_sim.sum(-1)) / mask_sim.shape[0]
+        if self.ensembled:
+            loss = loss.mean(0)
 
         # auxiliary task: truth labels of the sim events' tokens (-1 = none)
         if self.aux_weight and getattr(self.net, "aux_classes", 0) and batch.track_labels is not None:
@@ -112,7 +117,8 @@ class Classifier(Model):
 class EnsembleClassifier(torch.nn.Module):
     """
     Deep ensemble of independently trained classifiers (same data, different
-    initialization / batch order): log R(x) = mean_k log R_k(x).
+    initialization / batch order): log R(x) = log mean_k R_k(x) (arithmetic mean of the
+    ratios, src.utils.weights.mean_logweight: keeps the members' mean yield).
 
     Averaging reduces the training-stochasticity component of the
     classifier variance roughly by 1/K. Built from existing runs with
@@ -140,7 +146,7 @@ class EnsembleClassifier(torch.nn.Module):
         return (p for m in self.members for p in m.trainable_parameters)
 
     def forward(self, batch: UnfoldingData) -> torch.Tensor:
-        return torch.stack([m(batch) for m in self.members]).mean(0)
+        return mean_logweight(torch.stack([m(batch) for m in self.members]))
 
 
 class PartClassifier(Classifier):
