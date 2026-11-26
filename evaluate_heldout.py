@@ -38,6 +38,7 @@ from scipy.optimize import minimize_scalar
 from sklearn.metrics import roc_auc_score
 
 from src.datasets.wwbb import WWbbData, WWbbProcess, flatten_logweights
+from src.utils.weights import event_weights as _event_weights, mean_logweight
 from src.datasets.wwbb_multi import WWbbMultiData, tokens_to_features
 from src.utils.metrics import chi2_per_bin, observable_bins
 from src.utils.utils import load_model
@@ -181,9 +182,8 @@ class HeldoutCache:
 
 
 def event_weights(raw):
-    """per-event MC weights w (signed if the reader kept the sign)"""
-    w = raw.sample_logweights.exp().numpy().astype(np.float64)
-    return w if raw.sample_sign is None else w * raw.sample_sign.numpy()
+    """per-event MC weights w (signed if the reader kept the sign): src.utils.weights.event_weights"""
+    return _event_weights(raw)
 
 
 def run_inputs(cfg):
@@ -249,7 +249,7 @@ def predict(run_dir, raw, device, batch_size=16384):
     out = []
     for i in range(0, len(data), batch_size):
         lw = model(data[i : i + batch_size].to(device)).squeeze(-1)
-        out.append((lw.mean(0) if model.ensembled else lw).float().cpu())
+        out.append((mean_logweight(lw) if model.ensembled else lw).float().cpu())
     lw = torch.cat(out).numpy().astype(np.float64)
 
     # classifier trained against a flattened sim prior: the reweighted sim is
@@ -282,6 +282,19 @@ def calibrated_bce(lw, labels, w):
     return float(opt.fun), float(opt.x)
 
 
+def base_weights(cfg, heldout, w, sim, device):
+    """per-event weights the run's classifier was trained on top of: the MC weights w, times the
+    previous iteration's unfolding weights nu_{k-1}(z) on the sim events for an iterated run"""
+    if (prev := cfg.get("prev_it_path", None)) is None:
+        return w
+    from evaluate_unfolding_heldout import predict_unfolder  # (imports this module)
+    w = w.copy()
+    prev_unf = os.path.join(prev, "unf")
+    raw_prev = heldout(**run_inputs(OmegaConf.load(os.path.join(prev_unf, ".hydra/config.yaml"))))
+    w[sim] *= np.exp(predict_unfolder(prev_unf, raw_prev, sim, device))
+    return w
+
+
 def summarize(lw, labels, w, binned_x, binned_z, boot):
     sim, dat = labels == 0, labels == 1
     bce, offset = calibrated_bce(lw, labels, w)
@@ -311,8 +324,10 @@ def main():
     runs = sorted(os.path.normpath(r) for r in args.runs)
     first_cfg = OmegaConf.load(os.path.join(runs[0], ".hydra/config.yaml"))
 
-    print(f"Loading held-out set (max_jets={MAX_JETS_EVAL})")
-    raw = load_heldout(first_cfg.dataset.reader)
+    # one held-out event set; each run gets its OWN input configuration (jet order, b-tagging, tracks,
+    # truth flavour) from the cache, the observables and bins come from the default pT-ordered inputs
+    heldout = HeldoutCache(first_cfg.dataset.reader)
+    raw = heldout()
     labels = raw.labels.numpy().astype(int)
     w = event_weights(raw)
     sim, dat = labels == 0, labels == 1
@@ -330,16 +345,20 @@ def main():
     results, preds = {}, defaultdict(list)
     for r in runs:
         print(f"Evaluating {r}")
-        lw = predict(r, raw, args.device)
-        preds[group_name(r)].append(lw)
-        results[r] = summarize(lw, labels, w, binned_x, binned_z, boot)
+        cfg_r = OmegaConf.load(os.path.join(r, ".hydra/config.yaml"))
+        raw_r = heldout(**run_inputs(cfg_r))
+        lw = predict(r, raw_r, args.device)
+        w_r = base_weights(cfg_r, heldout, w, sim, args.device)
+        preds[group_name(r)].append((lw, w_r))
+        results[r] = summarize(lw, labels, w_r, binned_x, binned_z, boot)
 
-    # unweighted sim reference and deep ensembles
+    # unweighted sim reference and deep ensembles (arithmetic mean of the ratios, on the first
+    # member's base weights)
     results["sim (unweighted)"] = summarize(np.zeros(len(labels)), labels, w, binned_x, binned_z, boot)
-    for g, lws in preds.items():
-        if len(lws) > 1:
-            results[f"{g} [ensemble x{len(lws)}]"] = summarize(
-                np.mean(lws, 0), labels, w, binned_x, binned_z, boot)
+    for g, members in preds.items():
+        if len(members) > 1:
+            results[f"{g} [ensemble x{len(members)}]"] = summarize(
+                mean_logweight([lw for lw, _ in members]), labels, members[0][1], binned_x, binned_z, boot)
 
     # ------------------------------------------------------------------
     # report
