@@ -31,6 +31,8 @@ from omegaconf import OmegaConf
 from evaluate_heldout import BinnedObservable, load_heldout, predict
 from evaluate_unfolding_heldout import predict_unfolder
 from src.datasets.wwbb import WWbbProcess
+from src.utils.weights import mean_logweight
+from src.utils.weights import event_weights
 
 DEFAULT_COMPARISONS = [
     # (title, kind, singles glob, ensembles glob, ensemble size)
@@ -61,7 +63,7 @@ def main():
     first = comparisons[0][2][0]
     raw = load_heldout(OmegaConf.load(os.path.join(first, ".hydra/config.yaml")).dataset.reader)
     labels = raw.labels.numpy().astype(int)
-    w = raw.sample_logweights.exp().numpy().astype(np.float64)
+    w = event_weights(raw)  # signed
     sim, dat = labels == 0, labels == 1
     w_sim, w_dat = w[sim], w[dat]
 
@@ -71,7 +73,7 @@ def main():
             print(f"  predicting {key}")
             lw = predict(run, raw, args.device)[sim] if kind == "cls" else \
                 predict_unfolder(run, raw, sim, args.device)
-            cache[key] = lw.mean(0) if lw.ndim > 1 else lw
+            cache[key] = mean_logweight(lw) if lw.ndim > 1 else lw
             np.savez(cache_path, **cache)
         return w_sim * np.exp(cache[key])
 

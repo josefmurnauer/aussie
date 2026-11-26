@@ -18,6 +18,7 @@ import argparse
 import os
 
 import numpy as np
+from src.utils.weights import mean_logweight
 import torch
 from omegaconf import OmegaConf
 
@@ -55,7 +56,7 @@ def main():
     for split in ("train", "val", "test"):
         files = [os.path.join(m, f"predictions_{split}.npz") for m in members]
         if all(os.path.exists(f) for f in files):
-            lw = np.mean([np.load(f)["lw_x"].mean(0) for f in files], 0)[None]
+            lw = mean_logweight(np.concatenate([np.load(f)["lw_x"] for f in files], 0))[None]  # all members
             np.savez(os.path.join(args.out, f"predictions_{split}.npz"), lw_x=lw)
 
     print(f"Wrote {len(members)}-member ensemble to {args.out}")

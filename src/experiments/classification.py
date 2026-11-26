@@ -2,6 +2,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from src.utils.effake import particle_level_reference
+from src.utils.weights import event_sign, mean_logweight
 import os
 import torch
 
@@ -72,35 +73,29 @@ class ClassificationExperiment(TrainingExperiment):
         mask_sim = labels == 0
         mask_dat = ~mask_sim
         lw_x = record["lw_x"]
-        lw_x_sim = lw_x[..., mask_sim.numpy()].mean(
-            0
-        )  # TODO: remove mean for ensemble uncertainties
+        lw_x_sim = mean_logweight(lw_x[..., mask_sim.numpy()])  # arithmetic mean of R over members
 
-        # load sample weights from iteration or data correction
-        if (p := self.cfg.prev_it_path) is not None:
-
-            lw_sample_sim = torch.from_numpy(
-                np.load(os.path.join(p, "unf/predictions_test.npz"))["lw_z_sim"].mean(
-                    0
-                )
-            )
-            lw_x_sim += lw_sample_sim.numpy()
-
+        # signed MC weights (log|w| in sample_logweights, sign in sample_sign)
+        sign_sim = event_sign(test_set[:], mask_sim.numpy())
+        sign_dat = event_sign(test_set[:], mask_dat.numpy())
         sample_logweights = test_set[:].sample_logweights
         if sample_logweights is not None:
-
-            lw_sample = sample_logweights.numpy()   # [N_test]  all events
-            # MC sample weights to add to classifier output
-            lw_mc_sample  = lw_sample[mask_sim.numpy()]   # [N_sim]
-            lw_x_sim     += lw_mc_sample                  # log space addition
-            sim_weights     = np.exp(lw_mc_sample)          # linear for reweighting
-
-            # data sample weights for plotting data histogram
-            lw_dat_sample = lw_sample[mask_dat.numpy()]   # [N_dat]
-            exp_weights   = np.exp(lw_dat_sample)         # linear for plotting
+            lw_sample = sample_logweights.numpy()          # [N_test] all events, log|w|
+            lw_mc_sample  = lw_sample[mask_sim.numpy()]    # [N_sim]
+            lw_dat_sample = lw_sample[mask_dat.numpy()]    # [N_dat]
+            sim_weights = sign_sim * np.exp(lw_mc_sample)
+            exp_weights = sign_dat * np.exp(lw_dat_sample)
         else:
+            lw_mc_sample = 0.0
             exp_weights = None
             sim_weights = None
+
+        # the classifier curve starts from the sim weights ONCE: the previous iteration's lw_z_sim
+        # (already holds log|w|; the dataset read here is the raw one) or the MC log-weights
+        if (p := self.cfg.prev_it_path) is not None:
+            lw_x_sim = lw_x_sim + mean_logweight(np.load(os.path.join(p, "unf/predictions_test.npz"))["lw_z_sim"])
+        else:
+            lw_x_sim = lw_x_sim + lw_mc_sample
 
         # ----------------------------------------------------------------
         # Detect whether the "data" population has particle-level truth
@@ -306,13 +301,14 @@ class ClassificationExperiment(TrainingExperiment):
                     plt.close(fig)
 
             labels = labels.int().numpy()
-            wx = np.exp(lw_x_sim)
-            lw_x = lw_x.mean(0)
+            wx = sign_sim * np.exp(lw_x_sim)
+            lw_x = mean_logweight(lw_x)
             preds = expit(lw_x)
             sample_weights = np.ones(len(labels))
             # sample_weights[labels == 0] = wx # this would give the calibration AUC
-            if exp_weights is not None:
+            if exp_weights is not None:  # both classes with their (signed) MC weights
                 sample_weights[labels == 1] = exp_weights
+                sample_weights[labels == 0] = sim_weights
 
             fig, ax = plotting.plot_reweighting(
                 # fig, ax = plotting.plot_reweighting_ensemble(
@@ -323,7 +319,7 @@ class ClassificationExperiment(TrainingExperiment):
                 names_list=["Classifier"],
                 figsize=np.array([1, 7 / 8]) * pw / 2,
                 num_bins=pcfg.num_bins,
-                discrete=obs.discrete,
+                discrete=False,  # score axis (not the last observable of the loop)
                 name_exp="Herwig Pseudo-Data",
                 exp_weights=exp_weights,
                 sim_weights=sim_weights,

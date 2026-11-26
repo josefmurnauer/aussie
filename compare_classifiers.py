@@ -46,6 +46,7 @@ from torch.utils.data import random_split
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from src.utils.metrics import compute_wasserstein
+from src.utils.weights import mean_logweight
 
 BENCHMARK_OBS = ["mu_pt", "mu_e", "j1_pt", "j1_e", "j2_pt", "j2_e", "j3_pt", "j3_e"]
 
@@ -76,7 +77,7 @@ def load_run(run_dir):
     mask_dat = ~mask_sim
 
     record = np.load(os.path.join(run_dir, "predictions_test.npz"))
-    lw_x = record["lw_x"].mean(0)
+    lw_x = mean_logweight(record["lw_x"])
     lw_x_sim = lw_x[mask_sim]
 
     sample_logweights = batch.sample_logweights

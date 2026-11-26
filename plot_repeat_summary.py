@@ -58,6 +58,7 @@ from evaluate_heldout import BinnedObservable, HeldoutCache, event_weights, pred
 from evaluate_unfolding_heldout import predict_unfolder
 from flavour_observables import flavour_observables, lowlevel_observables
 from src.datasets.wwbb import WWbbData
+from src.utils.weights import mean_logweight
 from src.datasets.wwbb import WWbbProcess
 from src.utils import plotting_atlasstyle as pa
 from src.utils.metrics import chi2_per_bin, combine_repeats, observable_bins
@@ -291,11 +292,11 @@ def main():
                 raw_r = heldout(**run_inputs(OmegaConf.load(os.path.join(r, ".hydra/config.yaml"))))
                 lw = predict(r, raw_r, args.device)[sim] if kind == "cls" else \
                     predict_unfolder(r, raw_r, sim, args.device)
-                cache[key] = lw.mean(0) if lw.ndim > 1 else lw
+                cache[key] = mean_logweight(lw) if lw.ndim > 1 else lw
                 np.savez(cache_path, **cache)
             weights[label].append(w_sim * np.exp(cache[key]))
         if kind == "ens":
-            weights[label] = [w_sim * np.exp(np.mean([cache[os.path.normpath(r)] for r in runs], 0))]
+            weights[label] = [w_sim * np.exp(mean_logweight([cache[os.path.normpath(r)] for r in runs]))]  # arithmetic mean of nu
 
     # overall-performance scores (cached): the classifier score log R_theta(x) on all events and,
     # for unfolders, log nu(z) on the Herwig truth (the sim part is the reweighting itself)

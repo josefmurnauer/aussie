@@ -28,6 +28,7 @@ from omegaconf import OmegaConf
 
 from evaluate_heldout import HeldoutCache
 from src.utils.metrics import chi2_per_bin, weighted_hist
+from src.utils.weights import event_weights
 
 PT_SPLIT = 140.0
 
@@ -76,7 +77,7 @@ def main():
     raw_pt = heldout("pt")
     labels = raw_pt.labels.numpy()
     sim, dat = labels == 0, labels == 1
-    w = raw_pt.sample_logweights.exp().numpy().astype(np.float64)
+    w = event_weights(raw_pt)  # signed
     w_sim, w_dat = w[sim], w[dat]
     weights = {"sim (unweighted)": [w_sim]}
     weights["AUSSIE"] = [w_sim * np.exp(cache[r]) for r in runs]

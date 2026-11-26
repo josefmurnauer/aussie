@@ -32,6 +32,7 @@ from evaluate_unfolding_heldout import predict_unfolder
 from plot_repeat_summary import score_page
 from score_trainset import SPLIT_SEED
 from src.datasets.wwbb import WWbbProcess
+from src.utils.weights import mean_logweight
 
 SKIP = ("n_jets", "n_b", "n_light", "b2_pt")  # not judged (multiplicities, subleading b-jet pT)
 
@@ -63,7 +64,7 @@ def main():
             labels = data.labels.numpy().astype(int)
             sim, dat = labels == 0, labels == 1
             w = event_weights(data)
-            lw_sim = np.load(os.path.join(args.run, f"predictions_{name}.npz"))["lw_z_sim"].mean(0).astype(np.float64)
+            lw_sim = mean_logweight(np.load(os.path.join(args.run, f"predictions_{name}.npz"))["lw_z_sim"]).astype(np.float64)
             assert len(lw_sim) == sim.sum(), f"{name}: {len(lw_sim)} predictions for {sim.sum()} sim events"
             w_nu = np.exp(lw_sim)  # MC weight x nu(z)
             lnu_sim = lw_sim - np.log(np.abs(w[sim]))

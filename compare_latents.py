@@ -30,6 +30,7 @@ from omegaconf import OmegaConf
 from torch.utils.data import random_split
 
 from src.utils import plotting_atlasstyle as plotting
+from src.utils.weights import mean_logweight
 
 COLOR_DATA, COLOR_SIM = "#323232", "#B22222"
 # per run: (classifier color, AUSSIE color)
@@ -74,7 +75,7 @@ def main():
         lw_x = np.load(os.path.join(c.model.cls_path, "predictions_test.npz"))["lw_x"]
         assert lw_z.shape[-1] == mask_sim.sum() and lw_x.shape[-1] == len(mask_sim), \
             f"{label}: predictions do not match the test split -- different events or data files"
-        weights_list += [np.exp(lw_x[..., mask_sim].mean(0) + lw[mask_sim]), np.exp(lw_z.mean(0))]
+        weights_list += [np.exp(mean_logweight(lw_x[..., mask_sim]) + lw[mask_sim]), np.exp(mean_logweight(lw_z))]
         names_list += [f"Classifier ({label})", f"AUSSIE ({label})"]
         colors += list(PALETTE[i % len(PALETTE)])
 

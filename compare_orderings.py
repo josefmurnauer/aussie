@@ -32,6 +32,7 @@ from omegaconf import OmegaConf
 
 from evaluate_heldout import BinnedObservable, HeldoutCache
 from src.datasets.wwbb import WWbbProcess
+from src.utils.weights import event_weights
 from src.utils import plotting_atlasstyle as pa
 from src.utils.metrics import chi2_of_repeats, observable_bins
 
@@ -73,7 +74,7 @@ def main():
     raw = raws[args.orders[0]]
     labels = raw.labels.numpy()
     sim, dat = labels == 0, labels == 1
-    w = raw.sample_logweights.exp().numpy().astype(np.float64)
+    w = event_weights(raw)  # signed
     w_sim, w_dat = w[sim], w[dat]
     run_weights = [w_sim * np.exp(cache[r]) for r in runs]
 

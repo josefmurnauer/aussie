@@ -18,6 +18,7 @@ from src.utils.metrics import (
     _flatten_metrics_dict,
 )
 from src.utils.tunfold import compute_tunfold_result, plot_correlation_matrix
+from src.utils.weights import event_weights
 
 
 class TUnfoldExperiment(BaseExperiment):
@@ -122,9 +123,9 @@ class TUnfoldExperiment(BaseExperiment):
 
         sample_logweights = batch.sample_logweights
         if sample_logweights is not None:
-            lw_sample = sample_logweights.numpy()
-            sim_weights = np.exp(lw_sample[mask_sim])
-            exp_weights = np.exp(lw_sample[mask_dat])
+            w_signed = event_weights(batch)  # sign * |w| (src.utils.weights)
+            sim_weights = w_signed[np.asarray(mask_sim)]
+            exp_weights = w_signed[np.asarray(mask_dat)]
         else:
             sim_weights = None
             exp_weights = None

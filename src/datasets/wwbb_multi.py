@@ -189,6 +189,7 @@ class WWbbMultiData(UnfoldingData):
         num: Optional[int] = None,
         normalize: bool = False,
         seed: int = 42,
+        signed_weights: bool = False,
         **wwbb_kwargs,
     ):
         # any WWbbData.read option (holdout, max_jets, event_selection_sim/_data, fiducial, reco_jet_pt_min, ...):
@@ -196,7 +197,7 @@ class WWbbMultiData(UnfoldingData):
         if wwbb_kwargs:
             from src.datasets.wwbb import WWbbData
             d = WWbbData.read(path_sim, path_data, num_sim=num_sim, num_data=num_data, num=num,
-                              normalize=normalize, seed=seed, **wwbb_kwargs)
+                              normalize=normalize, seed=seed, signed_weights=signed_weights, **wwbb_kwargs)
             return cls(x=tokens_to_features(d.x), z=tokens_to_features(d.z), labels=d.labels,
                        sample_logweights=d.sample_logweights, sample_sign=d.sample_sign,
                        batch_size=[len(d)], device=device)
@@ -283,8 +284,10 @@ class WWbbMultiData(UnfoldingData):
 
         if normalize:
             w_sim_raw, w_data_raw = raw_weights[0], raw_weights[1]
-            sum_sim = np.abs(w_sim_raw).sum()
-            sum_data = np.abs(w_data_raw).sum()
+            # the yields as they are stored: signed if the sign is kept, |w| otherwise
+            yield_of = (lambda w: w.sum()) if signed_weights else (lambda w: np.abs(w).sum())
+            sum_sim = yield_of(w_sim_raw)
+            sum_data = yield_of(w_data_raw)
             target = batch_size / 2.0
             scale_sim = target / sum_sim
             scale_data = target / sum_data
@@ -300,6 +303,8 @@ class WWbbMultiData(UnfoldingData):
         for w in normalized_weights:
             logw = np.log(np.abs(w) + 1e-12)
             tensor_kwargs["sample_logweights"].append(torch.from_numpy(logw).float())
+            if signed_weights:  # same convention as WWbbData.read: log|w| + sign
+                tensor_kwargs["sample_sign"].append(torch.from_numpy(np.where(w < 0, -1.0, 1.0)).float())
 
         for k in tensor_kwargs:
             tensor_kwargs[k] = torch.cat(tensor_kwargs[k], dim=0)

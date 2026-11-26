@@ -42,6 +42,7 @@ from evaluate_heldout import (
     run_inputs,
 )
 from src.datasets.wwbb import WWbbProcess
+from src.utils.weights import mean_logweight
 from src.utils.utils import load_model
 
 
@@ -65,7 +66,7 @@ def predict_unfolder(run_dir, raw, sim, device, batch_size=16384):
         lw = model(data[i : i + batch_size].to(device)).squeeze(-1)  # Unfolder.forward -> z
         out.append(lw.float().cpu())
     lw = torch.cat(out, dim=-1).numpy().astype(np.float64)
-    lw = lw.mean(0) if lw.ndim > 1 else lw
+    lw = mean_logweight(lw) if lw.ndim > 1 else lw
 
     # iterated AUSSIE/OmniFold: this run only learned the correction on top
     # of the previous iteration's weights -> chain them
@@ -148,7 +149,7 @@ def main():
         print(f"Evaluating {r}")
         run_cfg = OmegaConf.load(os.path.join(r, ".hydra/config.yaml"))
         lw = predict_unfolder(r, heldout(**run_inputs(run_cfg)), sim, args.device)
-        lw = lw.mean(0) if lw.ndim > 1 else lw
+        lw = mean_logweight(lw) if lw.ndim > 1 else lw
         lws[r] = lw
         results[r] = evaluate(w_sim * np.exp(lw))
     results["sim (unweighted)"] = evaluate(w_sim)

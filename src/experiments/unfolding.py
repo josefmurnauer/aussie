@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from src.utils.effake import particle_level_reference
+from src.utils.weights import event_sign, mean_logweight
 import os
 import torch
 
@@ -120,14 +121,14 @@ class UnfoldingExperiment(TrainingExperiment):
         mask_sim = test_set[:].labels == 0
         mask_dat = ~mask_sim
 
-        lw_z_sim = record["lw_z_sim"]       # [K, N_sim]  already has MC weights from evaluate()
+        lw_z_sim = record["lw_z_sim"]       # [K, N_sim]  already has log|w| (and previous iterations) from evaluate()
         lw_x     = record_cls["lw_x"]       # [K, N_all]  raw logits, NO MC weights
 
         classifier_shapes_match = (lw_x.shape[-1] == len(labels))
 
         if classifier_shapes_match:
             try:
-                lw_x_sim = lw_x[..., mask_sim.numpy()].mean(0)   # [N_sim]
+                lw_x_sim = mean_logweight(lw_x[..., mask_sim.numpy()])   # [N_sim], arithmetic mean of R
             except IndexError:
                 self.log.info("Skipping classifier weights due to mismatched shapes")
                 lw_x_sim = None
@@ -145,38 +146,35 @@ class UnfoldingExperiment(TrainingExperiment):
             lw_x_sim = None
 
         # ----------------------------------------------------------------
-        # Step 1: add iteration weights from previous unfolding step (if any)
-        # ----------------------------------------------------------------
-        if (p := self.cfg.prev_it_path) is not None:
-            lw_sample_sim = torch.from_numpy(
-                np.load(os.path.join(p, "unf/predictions_test.npz"))["lw_z_sim"].mean(0)
-            )
-            if lw_x_sim is not None:
-                lw_x_sim += lw_sample_sim.numpy()
-
-        # ----------------------------------------------------------------
-        # Step 2: add initial MC sample weights to classifier curve only
-        #
-        # lw_z_sim -> already includes MC weights from evaluate()  -> do NOT add again
-        # lw_x_sim -> raw classifier logits, no MC weights         -> ADD here
+        # Weights of the sim events the classifier curve starts from:
+        #   lw_z_sim -> already includes the MC weights (and previous iterations) from evaluate()
+        #   lw_x_sim -> raw classifier logits                -> ADD the base weight once:
+        #     iteration k > 1: the previous iteration's lw_z_sim (it already holds log|w|; the
+        #                      dataset read here is the raw one, without the iteration weights)
+        #     first step:      the MC log-weights log|w|
+        # Signs of the MC weights (sample_sign) are applied to every curve.
         # ----------------------------------------------------------------
         sample_logweights = test_set[:].sample_logweights
+        sign_sim = event_sign(test_set[:], mask_sim.numpy())
+        sign_dat = event_sign(test_set[:], mask_dat.numpy())
 
         if sample_logweights is not None:
-
             lw_sample     = sample_logweights.numpy()
-            lw_mc_sample  = lw_sample[mask_sim.numpy()]    # [N_sim]
-            lw_dat_sample = lw_sample[mask_dat.numpy()]    # [N_dat]
-
-            if lw_x_sim is not None:
-                lw_x_sim = lw_x_sim + lw_mc_sample
-
-            sim_weights = np.exp(lw_mc_sample)
-            exp_weights = np.exp(lw_dat_sample)
-
+            lw_mc_sample  = lw_sample[mask_sim.numpy()]    # [N_sim] log|w|
+            lw_dat_sample = lw_sample[mask_dat.numpy()]    # [N_dat] log|w|
+            sim_weights = sign_sim * np.exp(lw_mc_sample)
+            exp_weights = sign_dat * np.exp(lw_dat_sample)
         else:
+            lw_mc_sample = 0.0
             exp_weights = None
             sim_weights = None
+
+        if (p := self.cfg.prev_it_path) is not None:
+            lw_base_sim = mean_logweight(np.load(os.path.join(p, "unf/predictions_test.npz"))["lw_z_sim"])
+        else:
+            lw_base_sim = lw_mc_sample
+        if lw_x_sim is not None:
+            lw_x_sim = lw_x_sim + lw_base_sim
 
         # ----------------------------------------------------------------
         # Build weights list for plotting
@@ -189,11 +187,11 @@ class UnfoldingExperiment(TrainingExperiment):
         names_list    = []
 
         if lw_x_sim is not None:
-            weights_list.append(np.exp(lw_x_sim))
+            weights_list.append(sign_sim * np.exp(lw_x_sim))
             variance_list.append(None)
             names_list.append("Classifier")
 
-        weights_list.append(np.exp(lw_z_sim))
+        weights_list.append(sign_sim * np.exp(lw_z_sim))  # [K, N_sim] members: combined by the plots
         variance_list.append(None)
         names_list.append("AUSSIE")
 
@@ -496,8 +494,8 @@ class UnfoldingExperiment(TrainingExperiment):
             # ---- classifier score plot -------------------------------------
             if classifier_shapes_match:
                 labels_np      = labels.int().numpy()
-                wz             = np.exp(lw_z_sim).mean(0)
-                lw_x_mean      = lw_x.mean(0)
+                wz             = sign_sim * np.exp(mean_logweight(lw_z_sim))
+                lw_x_mean      = mean_logweight(lw_x)
                 preds          = expit(lw_x_mean)
                 sample_weights = np.ones(len(labels_np))
                 sample_weights[labels_np == 0] = wz
@@ -512,7 +510,7 @@ class UnfoldingExperiment(TrainingExperiment):
                     names_list=[names_list[-1]],
                     figsize=np.array([1, 5 / 6]) * pw / 2,
                     num_bins=pcfg.num_bins,
-                    discrete=obs.discrete,
+                    discrete=False,  # score axis (not the last observable of the loop)
                     exp_weights=exp_weights,
                     sim_weights=sim_weights,
                     xlabel=r"$\log R_\theta(x)$",

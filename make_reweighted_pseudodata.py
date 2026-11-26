@@ -29,6 +29,7 @@ from omegaconf import OmegaConf
 from evaluate_heldout import BinnedObservable, predict
 from flavour_observables import flavour_observables
 from src.datasets.wwbb import WWbbData, WWbbProcess
+from src.utils.weights import event_weights
 
 
 def load(reader_cfg, path, **extra):
@@ -59,7 +60,7 @@ def main():
           f"range [{lw.min():.2f}, {lw.max():.2f}]")
 
     # ---- quality of the reweighting at particle level (x = particle level here)
-    w = raw.sample_logweights.exp().numpy().astype(np.float64)
+    w = event_weights(raw)  # signed
     w_p, w_h = w[sim], w[~sim]
     print(f"\n{'particle-level observable':26s}{'chi2/N Pythia':>15s}{'reweighted':>12s}")
     for obs in list(WWbbProcess().observables_z) + list(flavour_observables("truth", 4)):

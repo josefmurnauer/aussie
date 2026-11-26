@@ -28,6 +28,7 @@ from omegaconf import OmegaConf
 
 from evaluate_heldout import predict
 from src.datasets.wwbb import WWbbData
+from src.utils.weights import event_weights
 
 
 def main():
@@ -58,7 +59,7 @@ def main():
     sim = raw.labels.numpy() == 0
     lw = np.mean([predict(r, raw, args.device)[sim] for r in runs], axis=0)
     delta = 1.0 / (1.0 + np.exp(-lw))
-    w = raw.sample_logweights.exp().numpy()[sim]
+    w = event_weights(raw)[sim]  # signed
     fid = (raw.event_flags.numpy()[sim] & 4) > 0
     print(f"{len(runs)} classifier(s): delta mean {delta.mean():.4f} (weighted {np.average(delta, weights=w):.4f}); "
           f"true fiducial fraction of the reco events (weighted) {np.average(fid, weights=w):.4f}")

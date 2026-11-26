@@ -8,6 +8,7 @@ from hydra.utils import instantiate
 from torch.utils.data import DataLoader, random_split, DistributedSampler
 
 from src.experiments.base_experiment import BaseExperiment
+from src.utils.weights import mean_logweight
 from src.datasets import UnfoldingData
 from src.utils.trainer import Trainer
 from src.utils.replica import attach_replica_bootstrap
@@ -238,11 +239,12 @@ class TrainingExperiment(BaseExperiment):
 
                 idcs = torch.as_tensor(dsets[i].indices, device=dset.device)
 
+                # previous iteration's weights (log|w| + log nu_prev), members combined by the
+                # arithmetic mean of the weights (src.utils.weights.mean_logweight); the sign of
+                # the MC weights stays in dset.sample_sign
                 sim_logweights = torch.from_numpy(
-                    np.load(os.path.join(p, f"unf/predictions_{k}.npz"))[
-                        "lw_z_sim"
-                    ].mean(0)
-                ).to(dset.device)
+                    mean_logweight(np.load(os.path.join(p, f"unf/predictions_{k}.npz"))["lw_z_sim"])
+                ).float().to(dset.device)
 
                 if dset.labels is None:
                     # all events are sim if labels absent

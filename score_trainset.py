@@ -19,6 +19,7 @@ import argparse
 import os
 
 import numpy as np
+from src.utils.weights import mean_logweight
 import torch
 from hydra.utils import instantiate
 from matplotlib.backends.backend_pdf import PdfPages
@@ -52,7 +53,7 @@ def main():
     with PdfPages(os.path.join(args.out, "scores_train_test.pdf")) as pdf:
         for name in ("train", "test"):
             data = dset[torch.as_tensor(splits[name].indices)]  # tensor index: much faster than Subset[:]
-            lw = np.load(os.path.join(args.run, f"predictions_{name}.npz"))["lw_x"].mean(0).astype(np.float64)
+            lw = mean_logweight(np.load(os.path.join(args.run, f"predictions_{name}.npz"))["lw_x"]).astype(np.float64)
             assert len(lw) == len(data), f"{name}: {len(lw)} predictions for {len(data)} events"
             if name == "train":
                 n = min(args.n_check, len(data))

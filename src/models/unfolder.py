@@ -5,6 +5,7 @@ from src.models.classifier import Classifier
 from src.models.base_model import Model
 from src.datasets import UnfoldingData
 from src.utils.utils import load_model
+from src.utils.weights import mean_logweight
 
 
 class Unfolder(Model):
@@ -193,8 +194,8 @@ class KernelUnfolder(Unfolder):
                     # combine classifier and unfolder ensemble members elementwise
                     assert self.ensembled == self.classifier.ensembled
                 else:
-                    # average over classifier ensemble
-                    lw_x = lw_x.mean(0)
+                    # combine the classifier ensemble: arithmetic mean of R (src.utils.weights.mean_logweight)
+                    lw_x = mean_logweight(lw_x)
 
         # forward pass unfolder
         lw_z = self.forward(batch)
@@ -355,8 +356,8 @@ class AutoDiffUnfolder(Unfolder):
                     # combine classifier and unfolder ensemble members elementwise
                     assert self.ensembled == self.classifier.ensembled
                 else:
-                    # average over classifier ensemble
-                    lw_x = lw_x.mean(0)
+                    # combine the classifier ensemble: arithmetic mean of R (src.utils.weights.mean_logweight)
+                    lw_x = mean_logweight(lw_x)
 
             if self.norm_target:
                 norm = lw_x.clone().detach().exp().mean()
@@ -448,6 +449,8 @@ class AutoDiffUnfolder(Unfolder):
 
         if self.condvar_penalty:
             s = lw_x.detach()
+            # |w| on purpose: a conditional-variance regulariser, not a yield; signed weights could
+            # make the per-bin weight sums vanish or turn negative
             w = (batch.sample_logweights.exp() if batch.sample_logweights is not None else torch.ones_like(s)).detach()
             q = torch.quantile(s.float(), torch.linspace(0, 1, self.condvar_bins + 1, device=s.device)[1:-1])
             idx = torch.bucketize(s, q)
@@ -544,8 +547,8 @@ class OmniFolder(Unfolder):
                 # combine classifier and unfolder ensemble members elementwise
                 assert self.ensembled == self.classifier.ensembled
             else:
-                # average over classifier ensemble
-                lw_x = lw_x.mean(0)
+                # combine the classifier ensemble: arithmetic mean of R (src.utils.weights.mean_logweight)
+                lw_x = mean_logweight(lw_x)
 
         # calculate regression loss
         match self.loss:

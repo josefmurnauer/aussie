@@ -42,6 +42,7 @@ from typing import Optional
 import numpy as np
 
 from src.utils.tunfold import make_response_bins
+from src.utils.weights import mean_logweight
 
 
 @dataclass
@@ -316,5 +317,5 @@ def load_omnifold_final_weight(omnifold_unf_dir, split="test"):
     conditioning improvement on train) is a signature of overfitting.
     """
     record = np.load(os.path.join(omnifold_unf_dir, f"predictions_{split}.npz"))
-    lw_z_sim = record["lw_z_sim"].mean(0)
+    lw_z_sim = mean_logweight(record["lw_z_sim"])
     return np.exp(lw_z_sim)

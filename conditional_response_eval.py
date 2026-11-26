@@ -30,6 +30,7 @@ from omegaconf import OmegaConf
 
 from evaluate_heldout import event_weights
 from src.datasets.wwbb import WWbbData
+from src.utils.weights import mean_logweight
 from src.utils.utils import load_model
 
 
@@ -57,7 +58,7 @@ def scores(run, device, batch_size=8192):
     out = []
     for i in range(0, len(data), batch_size):
         lw = model(data[i : i + batch_size].to(device)).squeeze(-1)
-        out.append((lw.mean(0) if model.ensembled else lw).float().cpu())
+        out.append((mean_logweight(lw) if model.ensembled else lw).float().cpu())
     return torch.cat(out).numpy().astype(np.float64), raw.labels.numpy().astype(int), event_weights(raw)
 
 

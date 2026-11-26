@@ -1139,8 +1139,10 @@ class WWbbData(UnfoldingData):
 
         if normalize:
             w_sim_raw, w_data_raw = raw_weights[0], raw_weights[1]
-            sum_sim  = np.abs(w_sim_raw).sum()
-            sum_data = np.abs(w_data_raw).sum()
+            # the yields as they are stored: signed if the sign is kept, |w| otherwise
+            yield_of = (lambda w: w.sum()) if signed_weights else (lambda w: np.abs(w).sum())
+            sum_sim  = yield_of(w_sim_raw)
+            sum_data = yield_of(w_data_raw)
             target   = batch_size / 2.0
             scale_sim  = target / sum_sim
             scale_data = target / sum_data
