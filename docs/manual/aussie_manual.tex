@@ -16,7 +16,7 @@
 
 \title{AUSSIE unfolding for the WbWb analysis\\[4pt]\large Manual and lessons learned}
 \author{Living document --- extended with every new study}
-\date{Version 1.8, 2026-11-03}
+\date{Version 1.16, 2026-11-26}
 
 \begin{document}
 \maketitle
@@ -42,6 +42,7 @@ v1.12 (2026-11-16) & Section~\ref{sec:closure}: closure tests with known truth (
 v1.13 (2026-11-16) & Section~\ref{sec:condresp}: conditional response test --- the response is generator dependent given $z$; the particle-level charged particles explain about two thirds of it. \\
 v1.14 (2026-11-17) & Section~\ref{sec:flavinputs}: no $b$-tagging and symmetric 0/1 flavour labels --- the over-correction is unchanged. \\
 v1.15 (2026-11-18) & Section~\ref{sec:bands}: stat./method/response modelling bands from the closure runs; total band covers the Herwig non-closure (\chisq/N 3.2 $\to$ 0.86). \\
+v1.16 (2026-11-26) & One absolute-yield \chisq\ for all scripts, plots and \code{metrics.pdf} (Section~\ref{ch:eval}); classifier loss independent of $N_\text{sim}/N_\text{data}$, signed weights everywhere, ensembles by the arithmetic mean of the weights (Chapter~\ref{ch:tech}); evaluation bugs (Section~\ref{sec:evalbugs}); scratch-purge restoration and converter environment (Chapter~\ref{ch:tech}). \\
 \bottomrule
 \end{tabularx}
 
@@ -204,12 +205,15 @@ leading jet $p_T$, tracks & 1.13 & $-0.98$ & 1.62 & 0.63 \\
 \item The $R_\theta(x)$ page of unfolding groups showed Pythia $\times\,\nu(z)$ (the unfolder weight), not Pythia $\times R_\theta(x)$. The two differ by construction: $R_\theta(x)$ is calibrated on its own axis, $\nu(z)$ only reproduces $R_\theta(x)$ on average over the response, so per $R_\theta$ bin it is too small at large $R_\theta$ and too large at small $R_\theta$. Fixed (2026-11-03): the step-1 pages show Pythia $\times R_\theta(x)$, the $\nu$ version is kept and labelled. The summary row \code{AUC R_th(x): x nu(z)} (\code{auc_x}) is the old number, \code{AUC R_th(x): x R_th} (\code{auc_x_cls}) the step-1 one.
 \item The bulk score pages clip the 0.1\,\% tails into the edge bins; use the full-range page to look for populations outside the bulk.
 \item Track evaluations need two held-out versions in memory; a 200\,GB cap was too small (400\,GB used).
+\item (2026-11-26) \code{evaluate_heldout.py} scored every run on one held-out set read with the first run's inputs (b-tagging, tracks, jet order) and ignored \code{prev_it_path}; now per-run inputs and $\nu_{k-1}w$ as base weights.
+\item (2026-11-26) In-run plots of iterated runs counted the previous weights twice ($w^2\nu$); the score plots took \code{discrete} from the last observable of the loop ($N_\text{jets}$); several scripts and the in-run plots used $|w|$ instead of the signed weight; fixed.
+\item (2026-11-26) TUnfold rescaled the pseudo-data to the Pythia total before unfolding (harmless only for a shape \chisq); removed, TUnfold now comes out at the data total like the classifier and AUSSIE.
 \end{itemize}
 
 \begin{lessons}
 \begin{itemize}
 \item Always state the selection and sample of a number; compare within one held-out set.
-\item Look at both the shape \chisq\ and the yield; a uniform pull offset is a normalisation effect.
+\item The (absolute) \chisq\ includes the yield: a uniform pull offset is a normalisation effect and raises the \chisq; quote the yield ratio next to it.
 \item Judge overall performance with an independent judge without tracks, plus low-level observables (jet, muon, b-jet $p_T$), not with the own classifier/unfolder AUC.
 \item Plot preferences: pull panels always, absolute yields (no normalisation), low-level observables, weight pages with the weight on a log $x$ axis and a linear $y$ axis.
 \end{itemize}
@@ -1181,7 +1185,7 @@ Consequence: the Herwig-pseudo-data non-closure is mostly a modelling effect, no
 \end{itemize}
 
 %=====================================================================
-\chapter{Technical notes}
+\chapter{Technical notes}\label{ch:tech}
 %=====================================================================
 \begin{itemize}
 \item \textbf{Environments:} \code{/scratch} purges files untouched for 40 days (broke the envs on 2026-10-10) $\to$ envs on \code{/ptmp/mpp/mjosef/miniforge3} (\code{aussie}: ROOT/uproot; \code{aussie-salt}: training). Use \code{conda create -p}. Data and runs stay on scratch; copy results to \code{/ptmp}.
@@ -1190,6 +1194,9 @@ Consequence: the Herwig-pseudo-data non-closure is mostly a modelling effect, no
 \item \textbf{GPU:} delete the trainer/dataloaders before evaluation (GPU OOM otherwise). Shared GPUs: other users' jobs slowed runs by $\approx10\times$; schedule on idle GPUs only, schedulers must know about each other's jobs.
 \item \textbf{Multi-GPU:} \code{+data.shard=true}, sequential shard loading, NCCL timeout 6\,h, no \code{torch.compile} with DDP, \code{evaluate=false plot=false} for huge runs.
 \item \textbf{FastFrames} (\code{wwbbcustomclass}): \code{keep_unmatched_reco} keeps fakes; \code{DefaultValueFor} silently returns the previous event's vectors and segfaults on type mismatch $\to$ masked \code{particleLevel_PL_*} columns; fiducial flag via custom options; one job per DSID (empty DSIDs abort the rest).
+\item \textbf{Weight conventions (2026-11-26, \code{src/utils/weights.py}):} every yield uses the signed MC weight (\code{event_weights}); members of ensembles/repeats are combined by the arithmetic mean of the weights, $\log\overline{\exp(\text{lw}_k)}$ (the geometric mean lowered the yield by 0.074\,\% on 7 members, up to 0.4\,\% per event); the step-1 loss sums both classes over one common count, so $R$ is the ratio of weighted yields for any $N_\text{sim}/N_\text{data}$ (the per-class mean learned $(W_d/N_d)/(W_s/N_s)$; all runs so far had equal counts).
+\item \textbf{Scratch purge (2026-11-11..16):} besides the env sources it removed \code{.hydra/config.yaml} of 26 runs (\code{hydra.yaml}, \code{overrides.yaml} survived), the background samples of \code{data/bck_sim}, the effake parquet files, all acceptance-weighted reco files (\code{*_acc*}) and the A/B split parts. A directory with only miss links is read silently. Check \code{find data -xtype l} and the configs before reruns. Tools: \code{recompose_config.py} (identical to all 10 intact configs of 2026-10-20..25; 8 configs of the background-subtraction and acceptance/efficiency runs rebuilt, marked in their first line), \code{make_split_parts.py} (halves $(\text{eventNumber}/\!/10)\bmod 2$, weights $\times2$, squared $\times4$, Aneg negated; reproduces the surviving parts exactly).
+\item \textbf{Converter environment:} uproot 5.1 fails with numpy~2; uproot 5.7 reads the large ntuples extremely slowly and cuts different chunks; \code{env_salt.yaml} pins uproot 5.6 (+cramjam), which reproduces the October files exactly in \code{aussie-salt}.
 \item \textbf{Converter:} parallel, resumable (\code{.done_<dsid>}), \code{CONVERTER_STEP_SIZE} for memory; a ``CONVERSION DONE'' line without the marker means the job was killed.
 \end{itemize}
 
