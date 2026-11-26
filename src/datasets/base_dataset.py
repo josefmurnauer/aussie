@@ -31,8 +31,14 @@ class UnfoldingData:
     # MC sample id per event (only filled on request, e.g. for background studies)
     dsid: Optional[torch.Tensor] = None
     event_number: Optional[torch.Tensor] = None
+    # int64 hash of eventNumber and the raw truth-muon pT (wwbb.truth_keys), closure-test truth tables
+    truth_key: Optional[torch.Tensor] = None
     # efficiency/fake files: bit 0 pass_reco, bit 1 pass_truth, bit 2 fiducial
     event_flags: Optional[torch.Tensor] = None
+    # acceptance weight delta(x) already applied to the reco weight (apply_acceptance.py); 1 otherwise
+    acceptance: Optional[torch.Tensor] = None
+    # per-token truth labels for an auxiliary task (e.g. reco track origin); -1 = no label
+    track_labels: Optional[torch.Tensor] = None
     replica_weights: Optional[torch.Tensor] = None
 
     @classmethod

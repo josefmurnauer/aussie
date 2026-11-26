@@ -33,6 +33,7 @@ from omegaconf import OmegaConf
 from evaluate_heldout import BinnedObservable, HeldoutCache
 from src.datasets.wwbb import WWbbProcess
 from src.utils import plotting_atlasstyle as pa
+from src.utils.metrics import chi2_of_repeats, observable_bins
 
 ORDER_NAMES = {"pt": r"$p_T$-ordered", "dr3": r"jets 1-3 by $\Delta R(\mu)$", "dr_all": r"all jets by $\Delta R(\mu)$",
                "btag": "b-tagged jets first",
@@ -94,10 +95,7 @@ def main():
 
                 # common binning over all orderings
                 allv = np.hstack([np.hstack(v) for v in vals.values()])
-                allv = allv[np.isfinite(allv) & ((allv > 0) if obs.log_bins else True)]
-                lo, hi = obs.xlims or np.quantile(allv, obs.qlims or (0.005, 0.995))
-                bins = (np.logspace(np.log10(max(lo, 1e-10)), np.log10(hi), args.num_bins) if obs.log_bins
-                        else np.linspace(lo, hi, args.num_bins))
+                bins = observable_bins(allv, [], args.num_bins, obs.qlims, obs.xlims, obs.log_bins, obs.discrete)
                 centers = np.sqrt(bins[1:] * bins[:-1]) if obs.log_bins else 0.5 * (bins[1:] + bins[:-1])
 
                 fig, ax, (rax, pax) = pa._make_main_ratio_axes(np.array([1, 1.0]) * pw / 2, n_ratios=2)
@@ -113,9 +111,10 @@ def main():
                     mean = np.mean([h[0] for h in hs], 0)
                     std = np.std([h[0] for h in hs], 0, ddof=1) if len(hs) > 1 else np.zeros_like(mean)
                     stat = np.mean([h[1] for h in hs], 0)
-                    binned = BinnedObservable(obs, v_dat, v_sim, args.num_bins)
-                    chi2 = np.array([binned.chi2(w_dat, wr) for wr in run_weights])
-                    chi2_txt = f"{chi2.mean():.2f}" + (f" $\\pm$ {chi2.std(ddof=1):.2f}" if len(chi2) > 1 else "")
+                    # chi2/N of the mean curve (stat. + spread over repeats) and of the single runs,
+                    # absolute yields (src.utils.metrics.chi2_of_repeats)
+                    chi2_mean, chi2 = chi2_of_repeats([(h[0], h[1] ** 2) for h in hs], y_dat, e_dat**2)
+                    chi2_txt = f"{chi2_mean:.2f}" + (f" $\\pm$ {chi2.std(ddof=1):.2f}" if len(chi2) > 1 else "")
 
                     off = (k - (len(args.orders) - 1) / 2) * 0.15
                     xs = np.exp(np.log(centers) + off * np.diff(np.log(bins))) if obs.log_bins \
@@ -135,7 +134,7 @@ def main():
                                          facecolor=color, alpha=0.18)
                         rax.errorbar(xs, mean / y_dat, yerr=std / y_dat, fmt="none", ecolor=color,
                                      elinewidth=1.3, capsize=2)
-                    pull = pa._compute_pull(mean, np.sqrt(stat**2 + std**2), y_dat, e_dat, density=False)
+                    pull = pa._compute_pull(mean, np.sqrt(stat**2 + std**2), y_dat, e_dat)
                     ok = np.isfinite(pull)
                     pax.plot(centers[ok], pull[ok], marker="o", ms=3, lw=1.3, ls=ls, color=color)
 

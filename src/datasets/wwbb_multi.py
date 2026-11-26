@@ -54,6 +54,14 @@ N_FEATURES = 2 + 2 * N_LEADING_JETS  # 8
 LOG_INDICES = tuple(range(N_FEATURES))
 
 
+def tokens_to_features(tokens):
+    """WWbbData tokens [muon, met, jets...] x [E, px, py, pz, ...] (raw GeV, pT-ordered jets, missing jets
+    zero) -> the 8 features [mu_pt, mu_e, j1_pt, j1_e, j2_pt, j2_e, j3_pt, j3_e]"""
+    objs = torch.cat([tokens[:, :1], tokens[:, 2 : 2 + N_LEADING_JETS]], dim=1)
+    pt = torch.hypot(objs[..., 1], objs[..., 2])
+    return torch.stack([pt, objs[..., 0]], dim=-1).flatten(1).float()
+
+
 def _available_columns(paths):
     """Return the set of column names available in the parquet file(s) for
     a given population, by inspecting the schema of the first file. Used
@@ -181,7 +189,18 @@ class WWbbMultiData(UnfoldingData):
         num: Optional[int] = None,
         normalize: bool = False,
         seed: int = 42,
+        **wwbb_kwargs,
     ):
+        # any WWbbData.read option (holdout, max_jets, event_selection_sim/_data, fiducial, reco_jet_pt_min, ...):
+        # read exactly the events of the token pipeline and flatten them to the 8 features
+        if wwbb_kwargs:
+            from src.datasets.wwbb import WWbbData
+            d = WWbbData.read(path_sim, path_data, num_sim=num_sim, num_data=num_data, num=num,
+                              normalize=normalize, seed=seed, **wwbb_kwargs)
+            return cls(x=tokens_to_features(d.x), z=tokens_to_features(d.z), labels=d.labels,
+                       sample_logweights=d.sample_logweights, sample_sign=d.sample_sign,
+                       batch_size=[len(d)], device=device)
+
         if num is not None:
             if num_sim is None:
                 num_sim = num

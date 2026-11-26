@@ -207,8 +207,10 @@ class Trainer:
             if self.is_main:
                 log.info(f"Warm starting training from epoch {self.start_epoch}")
 
-        # compile model
-        self.model = torch.compile(self.model)
+        # compile model (not with DDP: there forward() is the whole batch_loss, which dynamo cannot
+        # trace (boolean event selections); single-GPU runs call batch_loss uncompiled anyway)
+        if not self.distributed:
+            self.model = torch.compile(self.model)
 
     def run_training(self):
 

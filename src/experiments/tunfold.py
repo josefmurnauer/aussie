@@ -234,6 +234,7 @@ class TUnfoldExperiment(BaseExperiment):
                         compute_chi2(
                             z_dat_v, z_sim_v, exp_weights, weight,
                             num_bins=pcfg.num_bins, qlims=obs_z.qlims, xlims=obs_z.xlims,
+                            log_bins=obs_z.log_bins, discrete=obs_z.discrete,
                         )
                     )
                     metrics_z["wasserstein"]["TUnfold"].append(
@@ -243,6 +244,7 @@ class TUnfoldExperiment(BaseExperiment):
                         compute_mse(
                             z_dat_v, z_sim_v, exp_weights, weight,
                             num_bins=pcfg.num_bins, qlims=obs_z.qlims, xlims=obs_z.xlims,
+                            log_bins=obs_z.log_bins, discrete=obs_z.discrete,
                         )
                     )
 

@@ -4,6 +4,8 @@ from matplotlib.ticker import AutoMinorLocator
 from matplotlib import gridspec
 from scipy.stats import binned_statistic
 
+from src.utils.metrics import chi2_per_bin, observable_bins, prediction_hist
+
 try:
     import atlas_mpl_style as ampl
     ampl.use_atlas_style()
@@ -233,23 +235,14 @@ def _draw_ratio_curve(ax, bins, ratio, ratio_err, color, ls="-", lw=1.4, zorder=
     )
 
 
-def _compute_pull(y, err, y_exp, err_exp, density):
-    """Per-bin pull of a curve relative to the data/exp histogram:
+def _compute_pull(y, err, y_exp, err_exp):
+    """Per-bin pull of a curve relative to the data/exp histogram, on ABSOLUTE yields (never
+    normalised, also when the main panel shows densities):
         pull = (curve - exp) / sqrt(err_curve^2 + err_exp^2)
-    computed on unit-area-normalized histograms when density=True (to
-    match the same convention used for the chi2/N summary statistic),
-    or on raw counts otherwise. Returns an array with one entry per bin
+    the per-bin term of src.utils.metrics.chi2_per_bin. Returns an array with one entry per bin
     (NaN where undefined, e.g. both histograms empty in that bin)."""
     with np.errstate(divide="ignore", invalid="ignore"):
-        if density:
-            y_n = y / y.sum()
-            err_n = err / y.sum()
-            y_exp_n = y_exp / y_exp.sum()
-            err_exp_n = err_exp / y_exp.sum()
-            pull = (y_n - y_exp_n) / np.sqrt(err_n ** 2 + err_exp_n ** 2)
-        else:
-            pull = (y - y_exp) / np.sqrt(err ** 2 + err_exp ** 2)
-    return pull
+        return (y - y_exp) / np.sqrt(err ** 2 + err_exp ** 2)
 
 
 def _draw_pull_data_marker(ax, bins, pull, color="black"):
@@ -286,16 +279,8 @@ def _compute_bins(exp, sim, xlims, qlims, discrete, log_bins, num_bins,
             sim_weights = sim_weights[sim_pos]
         weights_list = [ws[..., sim_pos] for ws in weights_list]
 
-    lo, hi = xlims or np.quantile(np.hstack([sim, exp]), qlims)
-    if log_bins:
-        lo = max(lo, 1e-10)
-    bins = (
-        np.arange(lo, hi + discrete + 1, discrete) - discrete / 2
-        if discrete
-        else np.logspace(np.log10(lo), np.log10(hi), num_bins)
-        if log_bins
-        else np.linspace(lo, hi, num_bins)
-    )
+    # the observable's binning rule (src.utils.metrics.observable_bins), shared with every chi2
+    bins = observable_bins(exp, sim, num_bins, qlims, xlims, log_bins, discrete)
     return exp, sim, exp_weights, sim_weights, weights_list, bins
 
 
@@ -365,9 +350,7 @@ def plot_reweighting(
         err_sim = np.sqrt(sum_w2s)
 
     if add_chi2:
-        pull_sim_for_chi2 = _compute_pull(y_sim, err_sim, y_exp, err_exp, density)
-        nonempty_sim = (y_sim != 0) & (y_exp != 0)
-        chi2_sim = (pull_sim_for_chi2[nonempty_sim] ** 2).sum() / num_bins
+        chi2_sim = chi2_per_bin(y_sim, err_sim ** 2, y_exp, err_exp ** 2)
         name_sim_label = f"{name_sim} ($\\chi^2$/N={chi2_sim:.2f})"
     else:
         name_sim_label = name_sim
@@ -376,15 +359,16 @@ def plot_reweighting(
     y_rews, err_rews = [], []
     for ws, vs in zip(weights_list, variance_list):
         if ws.ndim > 1:
-            y_rews.append(np.histogram(sim, bins=bins, weights=ws.mean(0))[0])
-            sum_w2s = binned_statistic(sim, (ws ** 2).mean(0), "sum", bins=bins)[0]
-            err = np.sqrt(sum_w2s)
+            # repeats/ensemble members: mean, stat. + spread (src.utils.metrics.prediction_hist)
+            y_rew, var_rew = prediction_hist(sim, ws, bins)
+            y_rews.append(y_rew)
+            err = np.sqrt(var_rew)
         else:
             if vs is None:
                 vs = np.zeros_like(ws)
-            mom1 = np.exp(np.log(ws) + vs / 2)
+            mom1 = ws * np.exp(vs / 2)  # = exp(log w + v/2), sign-safe
             y_rews.append(np.histogram(sim, bins=bins, weights=mom1)[0])
-            mom2 = np.exp(2 * (np.log(ws) + vs))
+            mom2 = ws ** 2 * np.exp(2 * vs)  # = exp(2 (log w + v)), sign-safe
             sum_w2s = binned_statistic(sim, mom2, "sum", bins=bins)[0]
             err = np.sqrt(sum_w2s)
         err_rews.append(err)
@@ -403,9 +387,7 @@ def plot_reweighting(
             continue
 
         if add_chi2 and (label in labels_rew):
-            pull_for_chi2 = _compute_pull(y, err, y_exp, err_exp, density)
-            nonempty = (y != 0) & (y_exp != 0)
-            chi2 = (pull_for_chi2[nonempty] ** 2).sum() / num_bins
+            chi2 = chi2_per_bin(y, err ** 2, y_exp, err_exp ** 2)
             label += f" ($\\chi^2$/N={chi2:.2f})"
 
         scale = (
@@ -421,7 +403,7 @@ def plot_reweighting(
             ratio_err = np.where(denom > 0, err / denom * ratio_scale, np.nan)
 
         # pull relative to data/exp, drawn for every curve except data itself
-        pull = _compute_pull(y, err, y_exp, err_exp, density) if i > 0 else None
+        pull = _compute_pull(y, err, y_exp, err_exp) if i > 0 else None
 
         if i == 0:
             _draw_data(main_ax, bins, y_s, err_s, label, zorder=6, color="black")
@@ -575,10 +557,9 @@ def plot_reweighting_ensemble(
             ratio = np.where(denom > 0, y / denom * ratio_scale, np.nan)
             ratio_err = np.where(denom > 0, err / denom * ratio_scale, np.nan)
 
-        pull = _compute_pull(y, err, y_exp, err_exp, density=False) if i > 0 else None
-        # note: y_exp/y_sim/y_rew here are ALREADY density-normalized above
-        # when density=True, so pass density=False to _compute_pull to
-        # avoid double-normalizing
+        # pull on absolute yields: undo the density scaling of the display histograms
+        k, k_exp = (norm_sim, norm_exp) if density else (1.0, 1.0)
+        pull = _compute_pull(y * k, err * k, y_exp * k_exp, err_exp * k_exp) if i > 0 else None
 
         if i == 0:
             _draw_data(main_ax, bins, y, err, label, zorder=6, color="black")
@@ -744,9 +725,9 @@ def plot_reweighting_multi_ratio(
             ratio = np.where(denom > 0, y / denom * ratio_scale, np.nan)
             ratio_err = np.where(denom > 0, err / denom * ratio_scale, np.nan)
 
-        pull = _compute_pull(y, err, y_exp, err_exp, density=False) if i > 0 else None
-        # note: y_exp/y_sim/y_rew are already density-normalized above when
-        # density=True, so pass density=False to _compute_pull here
+        # pull on absolute yields: undo the density scaling of the display histograms
+        k, k_exp = (norm_sim, norm_exp) if density else (1.0, 1.0)
+        pull = _compute_pull(y * k, err * k, y_exp * k_exp, err_exp * k_exp) if i > 0 else None
 
         if i == 0:
             _draw_data(main_ax, bins, y, err, label, zorder=6, color="black")

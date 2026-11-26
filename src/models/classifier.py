@@ -7,11 +7,15 @@ from src.datasets import UnfoldingData
 
 class Classifier(Model):
 
-    def __init__(self, net, loss="bce"):
+    def __init__(self, net, loss="bce", aux_weight=0.0):
 
         super().__init__(net)
 
         self.loss = loss
+        # weight of the auxiliary per-token task (net.aux_classes > 0, labels in batch.track_labels).
+        # GN2-style: added to the training loss only; the classifier output, the validation loss
+        # and early stopping use the classifier loss alone
+        self.aux_weight = aux_weight
         self.ensembled = self.net.ensembled
 
     @property
@@ -69,6 +73,20 @@ class Classifier(Model):
         # average loss
         mean_dims = (0, 1) if self.ensembled else 0
         loss = (loss_dat.mean(mean_dims) + loss_sim.mean(mean_dims)) / 2
+
+        # auxiliary task: truth labels of the sim events' tokens (-1 = none)
+        if self.aux_weight and getattr(self.net, "aux_classes", 0) and batch.track_labels is not None:
+            labels_aux = batch.track_labels.long()
+            sel = (labels_aux >= 0) & mask_sim.unsqueeze(-1)
+            if sel.any():
+                # the data transform prepends reference tokens (LorentzTransform): the last
+                # len(labels) encoder outputs are the event's tokens
+                logits_aux = self.net.aux_logits[:, -labels_aux.shape[1]:]
+                loss_aux = F.cross_entropy(logits_aux[sel], labels_aux[sel])
+                self.log_scalar(loss_aux, "loss_aux")
+                self.log_scalar(loss, "loss_cls")
+                if self.training:
+                    loss = loss + self.aux_weight * loss_aux
 
         return loss
 

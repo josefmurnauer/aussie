@@ -153,7 +153,7 @@ class ZJetProcess:
             compute=lambda x: x[..., 1],
             label=r"$\text{Jet multiplicity } N$",
             discrete=2,
-            xlims=(0, 60),
+            xlims=(-1, 61),  # outer edges: width-2 bins centred on 0, 2, .., 60
         ),
         Observable(
             name="width",
@@ -194,7 +194,7 @@ class ZJetProcess:
             compute=lambda z: z[..., 1],
             label=r"$\text{Jet multiplicity } N$",
             discrete=2,
-            xlims=(0, 60),
+            xlims=(-1, 61),  # outer edges: width-2 bins centred on 0, 2, .., 60
         ),
         Observable(
             name="width",

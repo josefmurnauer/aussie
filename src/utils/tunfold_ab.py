@@ -141,10 +141,9 @@ def propagate_and_convert(
 ):
     """
     Apply a (n_truth x n_reco) linear operator `reco_op` to the observed
-    reco-level histogram (rescaled by `display_rescale`, a single global
-    constant calibrating the result to Sim's RAW total -- consistent
-    with the Classifier/AUSSIE plotting convention, since these
-    estimators are otherwise naturally calibrated to DATA's total) with
+    reco-level histogram (times `display_rescale`, a single global constant;
+    1.0, i.e. calibrated to the DATA total like Classifier/AUSSIE, as the
+    chi2 is computed on absolute yields) with
     UNCORRELATED reco-level statistical uncertainty `var_reco` (diagonal
     V_reco):
 
@@ -264,7 +263,7 @@ def compute_ab_results(
     reco_data, _ = np.histogram(x_dat_v, bins=reco_edges, weights=exp_w_use)
     var_reco, _ = np.histogram(x_dat_v, bins=reco_edges, weights=exp_w_use ** 2)
 
-    display_rescale = sim_w_raw.sum() / reco_data.sum() if reco_data.sum() > 0 else 1.0
+    display_rescale = 1.0  # data total, like Classifier/AUSSIE (chi2 on absolute yields)
 
     results = {}
     joint_histograms = {}

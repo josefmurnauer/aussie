@@ -8,8 +8,8 @@ Per run, reports on the held-out set:
   - weighted BCE loss (same definition as Classifier.batch_loss, bce)
   - weighted AUC
   - chi2/N per observable (reco level, and truth level with the
-    classifier weights pulled back to sim truth), identical definition
-    to src.utils.metrics.compute_chi2, with a PAIRED Poisson bootstrap
+    classifier weights pulled back to sim truth) on ABSOLUTE yields
+    (src.utils.metrics.chi2_per_bin), with a PAIRED Poisson bootstrap
     error: every run is evaluated on the same bootstrap replicas, so the
     spread of chi2(run A) - chi2(run B) is also available
     (bootstrap.npz).
@@ -38,32 +38,28 @@ from scipy.optimize import minimize_scalar
 from sklearn.metrics import roc_auc_score
 
 from src.datasets.wwbb import WWbbData, WWbbProcess, flatten_logweights
+from src.datasets.wwbb_multi import WWbbMultiData, tokens_to_features
+from src.utils.metrics import chi2_per_bin, observable_bins
 from src.utils.utils import load_model
 
 MAX_JETS_EVAL = 10
 
 
 # ----------------------------------------------------------------------------
-# chi2 with fixed bins (identical to src.utils.metrics.compute_chi2, but
-# bins are precomputed once so bootstrap replicas only need bincounts)
+# chi2 with fixed bins, precomputed once so bootstrap replicas only need bincounts.
+# Bins and chi2 are the repository-wide definition (src.utils.metrics.observable_bins /
+# chi2_per_bin): absolute yields, chi2/N = mean squared pull over the filled data bins.
 # ----------------------------------------------------------------------------
 
 class BinnedObservable:
 
     def __init__(self, obs, exp_vals, sim_vals, num_bins):
         self.name = obs.name
-        exp_ok, sim_ok = np.isfinite(exp_vals), np.isfinite(sim_vals)
-        if obs.discrete:
-            lo, hi = obs.xlims or (2.5, MAX_JETS_EVAL + 0.5)  # integer-aligned edges
-            num_bins = int(hi - lo) + 1
-        else:
-            lo, hi = obs.xlims or np.quantile(
-                np.hstack([exp_vals[exp_ok], sim_vals[sim_ok]]), obs.qlims or (0.005, 0.995)
-            )
-        self.num_bins = num_bins
-        bins = np.linspace(lo, hi, num_bins)
-        self.idx_exp = self._digitize(exp_vals, exp_ok, bins)
-        self.idx_sim = self._digitize(sim_vals, sim_ok, bins)
+        self.bins = observable_bins(exp_vals, sim_vals, num_bins, obs.qlims, obs.xlims, obs.log_bins,
+                                    obs.discrete)
+        self.num_bins = len(self.bins)
+        self.idx_exp = self._digitize(exp_vals, np.isfinite(exp_vals), self.bins)
+        self.idx_sim = self._digitize(sim_vals, np.isfinite(sim_vals), self.bins)
 
     @staticmethod
     def _digitize(v, ok, bins):
@@ -84,22 +80,21 @@ class BinnedObservable:
         return self._hist(self.idx_sim, w_curve)
 
     def chi2(self, w_exp, w_curve):
-        y_e, s_e = self._hist(self.idx_exp, w_exp)
+        """chi2/N of one prediction (per-event weights) vs the data, absolute yields, stat. errors"""
         y_c, s_c = self._hist(self.idx_sim, w_curve)
-        if y_e.sum() <= 0 or y_c.sum() <= 0:
-            return np.nan
-        n_e, n_c = y_e.sum(), y_c.sum()
-        with np.errstate(divide="ignore", invalid="ignore"):
-            pull = (y_c / n_c - y_e / n_e) / np.sqrt(s_c / n_c**2 + s_e / n_e**2)
-        nonempty = (y_c != 0) & (y_e != 0)
-        return float((pull[nonempty] ** 2).sum() / (self.num_bins - 1))
+        return self.chi2_hist(w_exp, y_c, s_c)
+
+    def chi2_hist(self, w_exp, y_c, var_c):
+        """chi2/N of a predicted histogram y_c with variance var_c (e.g. stat. + spread over repeats)
+        vs the data (chi2_per_bin)"""
+        return chi2_per_bin(y_c, var_c, *self._hist(self.idx_exp, w_exp))
 
 
 def jet_pt_entries(tokens):
     """(pT per jet, event index per jet) for all real jets of raw tokens
     [E, px, py, pz, flags] (GeV); padded jet slots have E == 0."""
     jets = tokens[:, 2:]
-    mask = (jets[..., 0] > 0).numpy()
+    mask = ((jets[..., 0] > 0) & (jets[..., 6] > 0)).numpy()  # jet tokens only (not tracks)
     pt = torch.sqrt(jets[..., 1] ** 2 + jets[..., 2] ** 2).numpy()
     return pt[mask], np.nonzero(mask)[0]
 
@@ -117,8 +112,7 @@ class InclusiveBinned(BinnedObservable):
     def __init__(self, name, vals_exp, ev_exp, vals_sim, ev_sim, num_bins, qlims=(1e-3, 1 - 1e-3)):
         self.name = name
         self.num_bins = num_bins
-        lo, hi = np.quantile(np.hstack([vals_exp, vals_sim]), qlims)
-        self.bins = np.logspace(np.log10(max(lo, 1e-6)), np.log10(hi), num_bins)
+        self.bins = observable_bins(vals_exp, vals_sim, num_bins, qlims, log_bins=True)
         self.idx_exp = self._digitize(vals_exp, np.isfinite(vals_exp), self.bins)
         self.idx_sim = self._digitize(vals_sim, np.isfinite(vals_sim), self.bins)
         self.ev_exp, self.ev_sim = ev_exp, ev_sim
@@ -126,8 +120,12 @@ class InclusiveBinned(BinnedObservable):
     def hist_sim(self, w_curve):
         return self._hist(self.idx_sim, w_curve[self.ev_sim])
 
+    # per-event weights in, expanded to the entries here
     def chi2(self, w_exp, w_curve):
-        return super().chi2(w_exp[self.ev_exp], w_curve[self.ev_sim])
+        return self.chi2_hist(w_exp, *self.hist_sim(w_curve))
+
+    def chi2_hist(self, w_exp, y_c, var_c):
+        return super().chi2_hist(w_exp[self.ev_exp], y_c, var_c)
 
 
 def inclusive_jet_pt(raw, sim, dat, level, num_bins):
@@ -143,7 +141,8 @@ def inclusive_jet_pt(raw, sim, dat, level, num_bins):
 # data / model evaluation
 # ----------------------------------------------------------------------------
 
-def load_heldout(reader_cfg, jet_order="pt", reco_btag=None, truth_flavour=False):
+def load_heldout(reader_cfg, jet_order="pt", reco_btag=None, truth_flavour=False, tracks=0, tracks_dr_jet=0.0,
+                 tracks_pt_min=0.0, tracks_dz0sintheta_max=0.0):
     """Held-out events with MAX_JETS_EVAL jet tokens in the given jet order,
     with the plain MC weights (no flattening; runs trained with a flattened
     prior get their factor back via run_flatten_logweights)."""
@@ -152,7 +151,8 @@ def load_heldout(reader_cfg, jet_order="pt", reco_btag=None, truth_flavour=False
     kw.pop("flatten_table", None)
     kw.pop("max_jets_truth", None)
     kw.update(max_jets=MAX_JETS_EVAL, holdout="only", num_sim=None, num_data=None, num=None,
-              jet_order=jet_order, reco_btag=reco_btag, truth_flavour=truth_flavour)
+              jet_order=jet_order, reco_btag=reco_btag, truth_flavour=truth_flavour, tracks=tracks,
+              tracks_dr_jet=tracks_dr_jet, tracks_pt_min=tracks_pt_min, tracks_dz0sintheta_max=tracks_dz0sintheta_max)
     return WWbbData.read(**kw)
 
 
@@ -164,11 +164,14 @@ class HeldoutCache:
     def __init__(self, reader_cfg):
         self.reader_cfg, self.raws = reader_cfg, {}
 
-    def __call__(self, jet_order="pt", reco_btag=None, truth_flavour=False):
-        key = (jet_order, reco_btag, bool(truth_flavour))
+    def __call__(self, jet_order="pt", reco_btag=None, truth_flavour=False, tracks=0, tracks_dr_jet=0.0,
+                 tracks_pt_min=0.0, tracks_dz0sintheta_max=0.0):
+        key = (jet_order, reco_btag, truth_flavour if truth_flavour == "b" else bool(truth_flavour), int(tracks), float(tracks_dr_jet),
+               float(tracks_pt_min), float(tracks_dz0sintheta_max))
         if key not in self.raws:
             print(f"Loading held-out set (max_jets={MAX_JETS_EVAL}, jet_order={jet_order}, "
-                  f"reco_btag={reco_btag}, truth_flavour={truth_flavour})")
+                  f"reco_btag={reco_btag}, truth_flavour={truth_flavour}, tracks={tracks}, tracks_dr_jet={tracks_dr_jet}, "
+                  f"tracks_pt_min={tracks_pt_min}, tracks_dz0sintheta_max={tracks_dz0sintheta_max})")
             raw = load_heldout(self.reader_cfg, *key)
             for other in self.raws.values():
                 assert len(other) == len(raw) and torch.equal(other.labels, raw.labels) and \
@@ -187,7 +190,19 @@ def run_inputs(cfg):
     """held-out input configuration a run was trained with (HeldoutCache kwargs)"""
     r = cfg.dataset.reader
     return dict(jet_order=r.get("jet_order", "pt"), reco_btag=r.get("reco_btag", None),
-                truth_flavour=r.get("truth_flavour", False))
+                truth_flavour=r.get("truth_flavour", False), tracks=r.get("tracks", 0),
+                tracks_dr_jet=r.get("tracks_dr_jet", 0.0), tracks_pt_min=r.get("tracks_pt_min", 0.0),
+                tracks_dz0sintheta_max=r.get("tracks_dz0sintheta_max", 0.0))
+
+
+def n_tokens(reader):
+    """(reco, particle-level) token counts of a run: muon, MET, jets [, tracks]; track tokens
+    follow MAX_JETS_EVAL jet slots in the held-out set, so runs with tracks need max_jets == MAX_JETS_EVAL"""
+    tracks = reader.get("tracks", 0)
+    n_jz = reader.get("max_jets_truth", None) or reader.max_jets
+    if tracks:
+        assert reader.max_jets == MAX_JETS_EVAL and n_jz == MAX_JETS_EVAL, "track runs need max_jets == MAX_JETS_EVAL"
+    return 2 + reader.max_jets + tracks, 2 + n_jz + tracks
 
 
 def run_jet_order(cfg):
@@ -203,6 +218,18 @@ def run_flatten_logweights(cfg, raw, sim):
     return flatten_logweights(raw.z[torch.as_tensor(np.flatnonzero(sim))], table)
 
 
+def as_model_input(cfg, raw, idx, n_tok, n_tok_z):
+    """held-out events idx in the input format of the run: tokens, or the 8 flat features (wwbb_multi)"""
+    if cfg.dataset.name == "wwbb_multi":
+        return WWbbMultiData(x=tokens_to_features(raw.x[idx]), z=tokens_to_features(raw.z[idx]),
+                             batch_size=[len(raw.x[idx])])
+    return WWbbData(
+        x=raw.x[idx, :n_tok].clone(), z=raw.z[idx, :n_tok_z].clone(),
+        mask_x=raw.mask_x[idx, :n_tok].clone(), mask_z=raw.mask_z[idx, :n_tok_z].clone(),
+        batch_size=[len(raw.x[idx])],
+    )
+
+
 @torch.inference_mode()
 def predict(run_dir, raw, device, batch_size=16384):
     cfg = OmegaConf.load(os.path.join(run_dir, ".hydra/config.yaml"))
@@ -212,13 +239,9 @@ def predict(run_dir, raw, device, batch_size=16384):
         f"its training events overlap the held-out set"
     )
     assert reader.get("flatten_table", None) is None or run_jet_order(cfg) == "pt"
-    n_tok, n_tok_z = 2 + reader.max_jets, 2 + (reader.get("max_jets_truth", None) or reader.max_jets)
+    n_tok, n_tok_z = n_tokens(reader)
 
-    data = WWbbData(
-        x=raw.x[:, :n_tok].clone(), z=raw.z[:, :n_tok_z].clone(),
-        mask_x=raw.mask_x[:, :n_tok].clone(), mask_z=raw.mask_z[:, :n_tok_z].clone(),
-        batch_size=[len(raw)],
-    )
+    data = as_model_input(cfg, raw, slice(None), n_tok, n_tok_z)
     for t in instantiate(cfg.dataset.process).transforms:
         data = t.forward(data)
 
@@ -246,8 +269,8 @@ def calibrated_bce(lw, labels, w):
     fitting the best CONSTANT logit offset on this set. The offset absorbs
     the log of the sim/data per-event weight-scale ratio, which differs
     between training (total/num per population) and the held-out set, and
-    carries no shape information -- chi2 (normalized) and AUC (rank) are
-    unaffected by it anyway."""
+    carries no shape information -- AUC (rank) is unaffected by it; chi2 uses
+    the raw weights (absolute yields), not this offset."""
     sim, dat = labels == 0, labels == 1
 
     def loss(c):

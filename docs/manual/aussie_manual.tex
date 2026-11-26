@@ -1,0 +1,1212 @@
+\documentclass[a4paper,11pt]{report}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{graphicx,booktabs,amsmath,amssymb,xcolor,float,caption,subcaption,tabularx,enumitem}
+\usepackage[most]{tcolorbox}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\setlist{itemsep=1pt,topsep=3pt}
+\graphicspath{{figures/}}
+\newtcolorbox{lessons}{colback=green!4,colframe=green!40!black,title=Lessons learned,fonttitle=\bfseries,breakable}
+\newtcolorbox{pitfall}{colback=red!4,colframe=red!50!black,title=Pitfall,fonttitle=\bfseries,breakable}
+\usepackage{xurl}
+\usepackage{longtable}
+\DeclareRobustCommand{\code}[1]{\path{#1}}
+\sloppy\emergencystretch=3em
+\newcommand{\chisq}{$\chi^2/N$}
+\captionsetup{font=small,labelfont=bf}
+
+\title{AUSSIE unfolding for the WbWb analysis\\[4pt]\large Manual and lessons learned}
+\author{Living document --- extended with every new study}
+\date{Version 1.8, 2026-11-03}
+
+\begin{document}
+\maketitle
+
+\section*{Changelog}
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+Version & Changes \\
+\midrule
+v1 (2026-10-27) & First version: all studies from 2026-10-01 to 2026-10-27 (network choice, jet inputs, flavour, closure tests, background, acceptance/efficiency, event selections, tracks, event weights and regularisation, evaluation methodology, technical notes). Pending at the time of writing: corrected 25\,GeV track comparison (\code{trk25_fid}), combined track regularisation test (\code{regtrk40_bound3_pen001}). \\
+v1.1 (2026-10-27) & Appendix: inventory of the 112 run directories deleted from \code{runs/} (purpose, result, settings per run); configs and logs archived in \code{runs/deleted_runs_configs.tar.gz}. \\
+v1.2 (2026-10-28) & Section~\ref{sec:step2}: step 2 of AUSSIE in detail (unfolding equation, comparison with OmniFold step 2, gradient-norm loss and its implementation, what step 2 does and does not constrain). \\
+v1.3 (2026-10-28) & Section~\ref{sec:universality}: origin of the over-correction --- the true particle-level ratio does not satisfy the unfolding equation (generator-dependent response); negative weights and extra flavour labels excluded as causes. \\
+v1.4 (2026-10-29) & Sections~\ref{sec:trkcut} (tightened track selection $p_T>10$\,GeV) and \ref{sec:bflav} ($b$-label-only particle-level flavour). \\
+v1.5 (2026-10-29) & Section~\ref{sec:rwp}: reweighted-Pythia closure test in detail --- the generator differences cannot be absorbed by one per-event weight; consequences for the Herwig closure test. \\
+v1.6 (2026-10-30) & Section~\ref{sec:rwp} updated: rwp baseline in the 40\,GeV summaries (\code{--reference}); a single particle-level weight reproduces Herwig at particle level to \chisq\ 1--5, so the AUSSIE non-closure in the multiplicities comes from the reco level. \\
+v1.7 (2026-11-02) & Section~\ref{sec:ayo}: suggestions of the AUSSIE authors (batch size, Gaussian kernel, larger classifier); kernel test open (loss-scale problem). New Chapter~\ref{ch:conclusions}: essential lessons. \\
+v1.8 (2026-11-03) & Section~\ref{sec:tw}: all 40\,GeV track-ntuple studies compared Pythia $t\bar t$+$tW$ with Herwig $t\bar t$; the $t\bar t$-only cross-check closes much better; jets $|\eta|<2.5$. Section~\ref{sec:extreme}: events with extreme classifier weights. Section~\ref{sec:overfit}: train/test checks of the step-1 classifier, a particle-level classifier $R_\phi(z)$ and the unfolder --- the over-correction of $\nu$ is not overfitting but the instability of step 2. Score-page bug (Section~\ref{sec:evalbugs}). Conclusions updated. \\
+v1.9 (2026-11-05) & Section~\ref{sec:s2train}: step-2 training variants (RMSprop, OneCycle, LR warm-up, warm start, network size) and OmniFold on $t\bar t$ vs.\ $t\bar t$ --- the same over-correction. Section~\ref{sec:kernelpc}: Gaussian kernels on point clouds (flattened tokens, step-1 embedding, sliced Wasserstein) --- no solution; lessons. Conclusions updated. \\
+v1.10 (2026-11-06) & Section~\ref{sec:kernelpc}: kernel loss test (\code{mse} removes the yield bias). Section~\ref{sec:regtt}: regularisation (\code{logw}, \code{condvar}) and loss (\code{bce}, \code{mse}) of step 2 on $t\bar t$ vs.\ $t\bar t$. Technical note: \code{/u} outage kills user units without linger. \\
+v1.11 (2026-11-09) & Section~\ref{sec:reg2}: further regularisers of step 2 (Tikhonov to OmniFold it~1, maximum entropy, Sobolev, input noise, early stopping along a regularisation path, second prior) --- all trade-offs, prior dependence large. Conclusions updated. Technical note: tmux server crash. \\
+v1.12 (2026-11-16) & Section~\ref{sec:closure}: closure tests with known truth (Pythia halves, jet-$p_T$ tilts, $R_\phi$, Herwig as simulation): AUSSIE closes with an identical response; the Herwig over-correction is a response modelling effect. Method / response / prior uncertainties defined. Conclusions updated. \\
+v1.13 (2026-11-16) & Section~\ref{sec:condresp}: conditional response test --- the response is generator dependent given $z$; the particle-level charged particles explain about two thirds of it. \\
+v1.14 (2026-11-17) & Section~\ref{sec:flavinputs}: no $b$-tagging and symmetric 0/1 flavour labels --- the over-correction is unchanged. \\
+v1.15 (2026-11-18) & Section~\ref{sec:bands}: stat./method/response modelling bands from the closure runs; total band covers the Herwig non-closure (\chisq/N 3.2 $\to$ 0.86). \\
+\bottomrule
+\end{tabularx}
+
+\vspace{1em}
+\noindent\textbf{How to read this document.} Every chapter states the setup (samples, selection, number of events, run directories), the key numbers and the conclusion, and ends with a ``Lessons learned'' box. Unless stated otherwise: simulation (sim) = Pythia $t\bar t$ (+$tW$), pseudo-data = Herwig~7 $t\bar t$, $\mu$+jets channel, evaluation on the held-out events ($\texttt{eventNumber \% 10 == 0}$), \chisq\ at particle (truth) level. Repository \code{/scratch/mjosef/Unfolding/aussie} (branch \code{salt-studies}), evaluation outputs in \code{runs/heldout_eval/}, results backup in \code{/ptmp/mpp/mjosef/WbWb_analysis/unfolding_results/aussie}. ``Single run'' means no repeats; training noise of single runs is typically 10--50\,\% in \chisq.
+
+\tableofcontents
+
+%=====================================================================
+\chapter{Method and setup}
+%=====================================================================
+
+\section{AUSSIE in two steps}
+\begin{itemize}
+\item \textbf{Step 1 (classifier):} a classifier separates pseudo-data (Herwig) from simulation (Pythia) at reconstruction level $x$. Its output is the log-likelihood ratio $\log R_\theta(x) \approx \log p_\text{data}(x)/p_\text{sim}(x)$; $R_\theta(x)$ is the reco-level reweighting factor.
+\item \textbf{Step 2 (unfolder):} a second network $\nu(z)$ at particle level $z$ is trained such that the simulation reweighted with $\nu(z)$, pushed through the detector, reproduces $R_\theta(x)$. The loss is the norm of the classifier-loss gradient (\code{AutoDiffUnfolder}, double backward through the classifier, \code{norm: l1}). $\nu(z)$ is the particle-level counterpart of $R_\theta(x)$: both are density ratios, plotted as weights (log axis) or as $\log$ (what the networks output).
+\item The unfolded result is the Pythia particle level weighted with $w_\text{MC}\,\nu(z)$.
+\end{itemize}
+
+\section{Step 2 in detail}\label{sec:step2}
+Following A.~Ore and T.~Plehn, \emph{Unfolding without Iterations, Adversaries, or Surrogates}, \href{https://arxiv.org/abs/2602.24282}{arXiv:2602.24282}. The paper writes the particle-level ratio as $\bar R(z)$; here it is $\nu(z)$ as in all plots.
+
+\paragraph{The equation step 2 has to solve.} With the simulated joint density $p_\text{sim}(x,z)=p_\text{sim}(x|z)\,p_\text{sim}(z)$, the unfolding condition is that the unfolded particle-level density, folded with the detector, reproduces the data:
+\begin{equation}
+p_\text{data}(x) = \int\!dz\; p_\text{sim}(x|z)\, p_\text{unfold}(z) .
+\end{equation}
+With the reco ratio $R(x)=p_\text{data}(x)/p_\text{sim}(x)$ (step 1) and the particle-level ratio $\nu(z)=p_\text{unfold}(z)/p_\text{sim}(z)$, inserting $p_\text{unfold}=\nu\,p_\text{sim}$, dividing by $p_\text{sim}(x)$ and using Bayes' theorem $p_\text{sim}(x|z)\,p_\text{sim}(z)/p_\text{sim}(x)=p_\text{sim}(z|x)$ gives the central relation
+\begin{equation}
+\boxed{\;R(x) = \int\!dz\; p_\text{sim}(z|x)\,\nu(z) = \mathbb{E}_\text{sim}\big[\nu(z)\,\big|\,x\big]\;}
+\label{eq:unfold}
+\end{equation}
+$\nu$ is correct when, for every reco configuration $x$, the average of $\nu$ over all simulated particle-level events $z$ ending up at $x$ equals the reco ratio. Step 1 provides $R_\theta(x)\approx R(x)$; step 2 solves this integral equation (a deconvolution) for $\nu$.
+
+\paragraph{Why plain regression is not enough (OmniFold step 2).} OmniFold regresses the step-1 weights $\omega(x)$ onto $z$,
+\begin{equation}
+L_\text{OF} = \int\!dx\,dz\; p_\text{sim}(x,z)\,\big[\nu(z) - \omega(x)\log\nu(z)\big]
+\quad\Rightarrow\quad
+\nu(z) = \int\!dx\; p_\text{sim}(x|z)\,\omega(x) = \mathbb{E}\big[\omega(x)\,\big|\,z\big] ,
+\end{equation}
+which averages in the wrong direction (over the $x$ a given $z$ produces, instead of over the $z$ leading to a given $x$). It closes only for an invertible detector; OmniFold therefore iterates (expectation--maximisation). This is why OmniFold iteration~1 gives a $\nu$ that is calibrated but too weak (Chapter~\ref{ch:weights}).
+
+\paragraph{The AUSSIE idea: the frozen classifier must already be optimal.} Consider the MLC loss of a reco-level classifier trained against the $\nu$-weighted simulation,
+\begin{equation}
+L[R,\nu] = \int\!dx\,dz\; p_\text{sim}(x,z)\,\big[R(x) - \nu(z)\log R(x)\big] .
+\end{equation}
+Its functional derivative with respect to $R(x)$ is
+\begin{equation}
+G(x) = \frac{\delta L}{\delta R(x)} = p_\text{sim}(x)\left[1 - \frac{\mathbb{E}_\text{sim}[\nu(z)|x]}{R(x)}\right] ,
+\end{equation}
+which vanishes exactly when Eq.~\eqref{eq:unfold} holds. Interpretation: a classifier trained between ``$\nu$-weighted Pythia'' and ``Pythia'' at reco level would converge to $\mathbb{E}[\nu|x]$. Step 2 chooses $\nu$ such that the \emph{already trained} step-1 classifier $R_\theta$ is the optimum of this loss, i.e.\ Herwig and $\nu$-weighted Pythia are indistinguishable at reco level for this classifier. $R_\theta$ is frozen, and $\nu$ does \emph{not} minimise $L$ (which is linear in $\nu$ and unbounded) but the size of the stationarity violation, $\phi^* = \arg\min_\phi \|G_{\theta,\phi}\|$.
+
+\paragraph{Two choices of the norm.}
+\begin{itemize}
+\item \textbf{Gaussian kernel:} RKHS norm $\|G\|^2$ with a Gaussian kernel, estimated per batch as a U-statistic with zeroed diagonal (unbiased); recommended for low-dimensional $x$.
+\item \textbf{AutoDiff} (used here, since $x$ is a point cloud): $G$ cannot be evaluated directly, but by the chain rule
+\begin{equation}
+\nabla_\theta L = \int\!dx\; G(x)\,\nabla_\theta R_\theta(x) ,
+\end{equation}
+so if $R_\theta$ is at the optimum, the gradient of the loss with respect to all classifier parameters vanishes (implicitly using the classifier's neural tangent kernel). The paper uses the L1 norm of this gradient; the squared L2 norm of a batch gradient is biased by $\mathrm{Var}(g)/B$.
+\end{itemize}
+
+\paragraph{Implementation} (\code{src/models/unfolder.py}, \code{AutoDiffUnfolder.batch_loss}). With $\ell_x=\log R_\theta(x)$ and $\ell_z=\log\nu(z)$, per simulated event (times the MC weight)
+\begin{equation}
+\ell_\text{reg} = \tfrac12\left[-e^{\ell_z}\,\ell_x - \big(1-e^{\ell_x}\big)\right],\qquad
+\frac{\partial \ell_\text{reg}}{\partial \ell_x} = \tfrac12\left(e^{\ell_x} - \nu\right),
+\end{equation}
+which vanishes on average exactly when $R_\theta(x)=\mathbb{E}[\nu|x]$. Then
+\begin{equation}
+\mathcal{L}_\text{step 2} = 10^3\cdot\frac{1}{N_\text{par}}\sum_{i}\left|\frac{\partial\langle\ell_\text{reg}\rangle_\text{batch}}{\partial\theta_i}\right| ,
+\end{equation}
+computed with \code{create_graph=True} and minimised with respect to the unfolder parameters $\phi$ only (a second derivative through the classifier, hence the \code{torch-math} attention backend). The option \code{norm: l2_unbiased} (product of the gradients of two half-batches) estimates $|\mathbb{E}\,g|^2$ without bias but was unstable in our tests (Chapter~\ref{ch:weights}).
+
+\paragraph{What step 2 constrains --- and what not.} The loss fixes only the conditional mean $\mathbb{E}[\nu(z)|x]=R(x)$. Every $\nu'=\nu+\delta$ with $\mathbb{E}[\delta(z)|x]=0$ for all $x$ gives the same loss: differences between particle-level configurations that end up at the same reco $x$ (the null space of the detector) are not constrained. The paper states that uniqueness is not established and checks closure at reco level only. Consequences for our studies:
+\begin{enumerate}
+\item The step-2 calibration $\mathbb{E}[\nu|R_\theta]\approx R_\theta$ holds in all runs --- this is exactly what the loss guarantees.
+\item The over-dispersion of $\nu$ ($\log\nu$ about $1.6\times$ too extreme, $\nu$-page AUC 0.462) lives in the null space; which solution the network picks is decided by its implicit bias and the training dynamics, not by the physics.
+\item More particle-level information (tracks, flavour labels) enlarges the null space; this fits the extreme-$\nu$ tail of the track unfolder. (The $b$-label-only test shows that without tracks the extra labels are not the cause.)
+\item The conditional-variance penalty $\mathrm{Var}(\log\nu\,|\,\log R_\theta)$ (\code{condvar_penalty}) acts directly on this freedom: it selects the smoothest of all valid solutions without moving the conditional mean.
+\item With finite batches the L1 norm of the batch gradient is not zero even at the exact solution (statistical noise).
+\end{enumerate}
+
+\begin{lessons}
+Step 2 searches for the $\nu$ whose average over all $z$ leading to a given $x$ reproduces the step-1 ratio, enforced by requiring the frozen classifier to be at its optimum (vanishing parameter gradient). How $\nu$ is distributed among the $z$ within one $x$ is left to the network --- this is where the over-dispersion and the extreme-weight tails come from, and where any additional regularisation has to act.
+\end{lessons}
+
+\section{Network}
+SALT transformer (\code{src/networks/salt.py}): tokens = muon, MET, up to 10 jets (optionally 64 track tokens), per-token flags, optional edge (pairwise) features, three prepended reference (spurion) tokens. The network is permutation invariant, i.e.\ the event weights do not depend on the jet ordering. \code{num_flags} must equal 3 + extra dimensions (PCBT $\to$ 10, raw GN2 probabilities $\to$ 8, truth flavour in the unfolder $\to$ 7, +2 with tracks). In the unfolder the classifier must use \code{torch-math} attention (double backward).
+
+\section{Samples and held-out evaluation}
+\begin{itemize}
+\item FastFrames ntuples $\to$ parquet with \code{converter.py} / \code{convert_to_parquet.py}; one row per event with \code{pass_reco}, \code{pass_truth}, \code{weight_total}, \code{weight_truth}.
+\item Held-out set: \texttt{eventNumber \% 10 == 0}, never used in training; identical across reconversions. Independent halves: \texttt{(eventNumber // 10) \% 2}.
+\item Weights are scaled to the full sample (subsampling compensation), so absolute yields are comparable.
+\item The in-training plots (\code{plots/latents.pdf} etc.) use each run's own test split and are \emph{not} comparable across runs; all comparisons use \code{evaluate_heldout.py}, \code{evaluate_unfolding_heldout.py}, \code{plot_repeat_summary.py}, \code{plot_effake_clean.py}, \code{study_overview.py}.
+\end{itemize}
+
+\section{Overall-performance diagnostics}
+\begin{itemize}
+\item \textbf{Classifier score page ($R_\theta(x)$):} distribution of $R_\theta(x)$ for Herwig, the Pythia prior and Pythia $\times R_\theta(x)$ (step 1), with weighted AUC (Herwig vs Pythia); 0.5 = indistinguishable. Three pages: the bulk (0.1--99.9\,\% quantiles), the full range on a logarithmic $y$ axis (isolated populations outside the bulk) and the raw classifier output $R_\theta/(1+R_\theta)\in[0,1]$. For unfolding groups the same three pages follow with Pythia $\times\,\nu(z)$ on the $R_\theta(x)$ axis (``unfolder weight on the classifier axis'').
+\item \textbf{Particle-level step 1 ($R_\phi(z)$, \code{--particle_cls}):} a classifier trained on Herwig vs Pythia particle level, Pythia $\times R_\phi(z)$ in absolute yields: the same three pages in \code{latents.pdf} and an extra curve in every particle-level observable. It shows how well Pythia can be reweighted onto Herwig directly at particle level.
+\item \textbf{Unfolder weight page ($\nu(z)$):} the same for $\nu(z)$ evaluated on Herwig and Pythia particle level. Caveat: self-scoring bias (Chapter~\ref{ch:eval}).
+\item \textbf{Judge classifiers:} independent particle-level classifiers trained on Herwig truth vs Pythia truth (\code{swap_levels=true}); the AUC of Herwig vs reweighted Pythia under the judge is a common, unbiased overall score. One judge \emph{with} and one \emph{without} truth charged particles per selection (\code{runs/oracle_z_*}).
+\end{itemize}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.45\textwidth]{sel40_score_x.png}\hfill
+\includegraphics[width=0.45\textwidth]{sel40_score_z.png}
+\caption{40\,GeV selection with acceptance/efficiency (\code{summary_oct26/sel40}). Left: step-1 classifier weight $R_\theta(x)$ on the fiducial reconstructed events; the reweighted Pythia (blue) follows Herwig (AUC 0.561 $\to$ 0.509), with small residual slopes in the tails. Right: unfolder weight $\nu(z)$ at particle level; the reweighted Pythia overshoots to the other side of Herwig (AUC 0.551 $\to$ 0.465), i.e.\ $\nu$ is more extreme than the true ratio (Chapter~\ref{ch:weights}).}
+\label{fig:scores}
+\end{figure}
+
+%=====================================================================
+\chapter{Evaluation methodology and pitfalls}\label{ch:eval}
+%=====================================================================
+
+\section{\texorpdfstring{$\chi^2$}{chi2} versus pulls}
+\begin{itemize}
+\item \textbf{The one definition (since 2026-11-26, all scripts, plots and \code{metrics.pdf}).} \chisq\ is the mean over the bins with filled data of $\text{pull}^2$, $\text{pull}=(y-y_\text{data})/\sqrt{\sigma_y^2+\sigma_\text{data}^2}$, on \textbf{absolute} yields (never unit area, never rescaled to the data total), with $\sigma^2=\sum w^2$. A curve made of several repeats or ensemble members is their mean with $\sigma_y^2$ = mean stat.\ variance + spread$^2$ over the repeats. Bins: \code{observable_bins} (log bins where the observable asks; discrete observables: integer-centred bins, \code{xlims} = outer edges, otherwise the data range). Owner: \code{src/utils/metrics.py} (\code{chi2_per_bin}, \code{combine_repeats}, \code{observable_bins}); test: \code{tests/test_chi2_definition.py}.
+\item The pull panel shows the per-bin terms of that \chisq, so a global yield offset shifts all pulls \emph{and} raises the \chisq.
+\item \emph{Historical:} before 2026-11-02 the legend \chisq\ was a \textbf{shape} comparison (both histograms normalised to unit area, divided by $N_\text{bins}$ rather than the number of filled bins). A yield offset then shifted the pulls but left the \chisq\ unchanged, which is what Fig.~\ref{fig:pullbias} and the table below show; their ``shape'' columns are the old definition. Until 2026-11-26 the plot legends of the training runs used their own bins (discrete observables binned differently) and the \code{--reference} curve of \code{plot_repeat_summary.py} was rescaled to the pseudo-data yield.
+\item Statistical error of \chisq: paired Poisson bootstrap of the held-out set. Even a perfect model fluctuates by $\sqrt{2/N}\approx0.38$ per observable ($N\approx14$ bins).
+\item \chisq\ grows with the size of the held-out set for the same relative mismatch: compare unfolded vs prior \emph{within} a selection, never raw \chisq\ across selections (the 40\,GeV held-out set is 2.2$\times$ smaller than the 25\,GeV one).
+\end{itemize}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.48\textwidth]{trk40_j1_pt.png}
+\caption{Leading jet $p_T$, 40\,GeV, matched events, no tracks (green) vs 64 tracks (cyan), 2 repeats each (\code{summary_oct26/trk40}). The track network has the better shape (\chisq\ 1.13 vs 2.70) but all pulls are shifted down by $\approx1$: its total yield is 0.989/0.992 of Herwig (no tracks 0.999/1.001). After normalising, the track pulls are centred ($\sum\text{pull}^2/N$ 0.63 vs 1.69).}
+\label{fig:pullbias}
+\end{figure}
+
+\begin{table}[H]\centering\small
+\begin{tabular}{lcccc}
+\toprule
+40\,GeV, matched & legend \chisq\ (shape) & mean pull & $\sum$pull$^2/N$ abs & $\sum$pull$^2/N$ shape \\
+\midrule
+leading jet $p_T$, no tracks & 2.70 & $-0.21$ & 1.69 & 1.69 \\
+leading jet $p_T$, tracks & 1.13 & $-0.98$ & 1.62 & 0.63 \\
+2nd jet $p_T$, no tracks & 6.19 & $-0.03$ & 3.74 & 3.74 \\
+2nd jet $p_T$, tracks & 2.01 & $-1.02$ & 1.63 & 0.41 \\
+3rd jet $p_T$, no tracks & 7.04 & $+0.44$ & 2.77 & 2.77 \\
+3rd jet $p_T$, tracks & 1.66 & $-1.10$ & 1.56 & 0.28 \\
+\bottomrule
+\end{tabular}
+\caption{Shape \chisq\ vs absolute pulls. The no-tracks network has the right normalisation but a real slope ($-3\,\%$ at low $p_T$, $+1$--$3\,\%$ at high $p_T$); the track network has the right shape but is $\approx1\,\%$ low.}
+\end{table}
+
+\section{AUC definitions and their biases}
+\begin{itemize}
+\item AUCs are weighted ROC AUCs (Herwig vs Pythia, signed MC weights) of a score; 0.5 = indistinguishable.
+\item \textbf{Own classifier/unfolder AUCs are not comparable across input sets:} a classifier with tracks sees more and finds more residual difference.
+\item \textbf{Self-scoring bias:} scoring with $\log\nu$ and weighting with $\nu$ pushes the AUC below 0.5 whenever $\nu$ is noisy. (The 40\,GeV ensemble test later showed that the observed AUC $\approx0.46$ is systematic, not noise; Chapter~\ref{ch:weights}.)
+\item \textbf{Judges:} the judge \emph{with} truth tracks is dominated by charged-particle differences that a no-tracks unfolder cannot correct (prior 0.748, no tracks 0.737, tracks 0.58--0.60 at 25\,GeV); use the judge \emph{without} tracks for a fair jet-level comparison.
+\end{itemize}
+
+\section{Bugs found in the evaluation}\label{sec:evalbugs}
+\begin{itemize}
+\item \code{tracks_dr_jet} was not passed to the held-out inputs (\code{evaluate_heldout.py}) $\to$ the near-jet-track run was evaluated with all tracks; fixed.
+\item The \code{acceptance} column was read from the first file only $\to$ $\delta$ silently 1 in diagnostic plots; fixed (\code{_any_file_has}).
+\item Score pages: first version histogrammed with exponentiated bin edges; fixed.
+\item The $R_\theta(x)$ page of unfolding groups showed Pythia $\times\,\nu(z)$ (the unfolder weight), not Pythia $\times R_\theta(x)$. The two differ by construction: $R_\theta(x)$ is calibrated on its own axis, $\nu(z)$ only reproduces $R_\theta(x)$ on average over the response, so per $R_\theta$ bin it is too small at large $R_\theta$ and too large at small $R_\theta$. Fixed (2026-11-03): the step-1 pages show Pythia $\times R_\theta(x)$, the $\nu$ version is kept and labelled. The summary row \code{AUC R_th(x): x nu(z)} (\code{auc_x}) is the old number, \code{AUC R_th(x): x R_th} (\code{auc_x_cls}) the step-1 one.
+\item The bulk score pages clip the 0.1\,\% tails into the edge bins; use the full-range page to look for populations outside the bulk.
+\item Track evaluations need two held-out versions in memory; a 200\,GB cap was too small (400\,GB used).
+\end{itemize}
+
+\begin{lessons}
+\begin{itemize}
+\item Always state the selection and sample of a number; compare within one held-out set.
+\item Look at both the shape \chisq\ and the yield; a uniform pull offset is a normalisation effect.
+\item Judge overall performance with an independent judge without tracks, plus low-level observables (jet, muon, b-jet $p_T$), not with the own classifier/unfolder AUC.
+\item Plot preferences: pull panels always, absolute yields (no normalisation), low-level observables, weight pages with the weight on a log $x$ axis and a linear $y$ axis.
+\end{itemize}
+\end{lessons}
+
+%=====================================================================
+\chapter{Network and training}
+%=====================================================================
+
+\section{SALT vs L-GATr}
+\begin{table}[H]\centering\small
+\begin{tabular}{lcccccc}
+\toprule
+10M events, 10 jets, held-out & BCE & AUC & reco kin & truth kin & truth $n_\text{jets}$ \\
+\midrule
+SALT, 5 repeats & 0.262516(31) & 0.5588(4) & 0.87(4) & 2.29(13) & 16.2(6) \\
+L-GATr, 5 repeats & 0.262658(34) & 0.5570(5) & 0.99(7) & 2.50(34) & 18.1(21) \\
+\bottomrule
+\end{tabular}
+\caption{Step 1 only (2026-10-02). Every SALT repeat beats every L-GATr repeat; SALT has a 2--3.5$\times$ smaller repeat spread and is $\approx4\times$ cheaper. After step 2 (5 unfolders each): truth kin 2.27(36) vs 2.77(52), truth $n_\text{jets}$ 92(11) vs 65(6).}
+\end{table}
+Sweeps (lr, dropout, edges, size, pretraining) moved the validation loss by less than the run-to-run noise; the classifier is data-limited (best epoch 4--9), more capacity does not help.
+
+\section{Noise and ensembles}
+\begin{itemize}
+\item Step-1 noise dominates: per-bin repeat std / stat.\ error 0.41--1.93 when the classifier varies, 0.08--0.42 when only the unfolder varies; it is as large as the statistical error.
+\item Ensembles of 5 classifiers (\code{EnsembleClassifier}, \code{make_ensemble.py}) reduce step-2 noise to $\approx0.3$ of single runs and improve accuracy (truth kin 2.27 $\to$ 2.02, $n_\text{jets}$ 92 $\to$ 79). Unfolder repeats add little.
+\item Longer step-2 training and a second AUSSIE iteration did not help overall; \code{norm: l2_unbiased} is much worse (confirmed again on 2026-10-26).
+\end{itemize}
+
+\section{More events and multi-GPU training}
+\begin{itemize}
+\item 20M+20M events on 4 GPUs (\code{+data.shard=true}): each GPU loads its own equal-sized shard (weights scaled), data stays on the GPU (5M+5M $\approx$ 94\,GB of 141\,GB per H200), shards loaded one after another (host memory), NCCL timeout 6\,h. \code{torch.compile} is disabled with DDP (it compiled the whole loss and crashed the unfolder).
+\item More events help both setups (25\,GeV, old selection): $N_b$ 150 $\to$ 93 (no tracks), 491 $\to$ 373 (tracks); leading jet $\eta$ 7.6 $\to$ 1.8 / 16 $\to$ 9.0. $N_\text{jets}$ without tracks barely improves (163 $\to$ 152).
+\end{itemize}
+
+\begin{lessons}
+\begin{itemize}
+\item SALT (embedding 64, 4 layers) is the default; larger networks did not help.
+\item Use classifier ensembles for precise statements; single runs fluctuate by 10--50\,\% in \chisq.
+\item Small models train faster on one GPU; multi-GPU only pays off with very large samples.
+\end{itemize}
+\end{lessons}
+
+%=====================================================================
+\chapter{Jet inputs}
+%=====================================================================
+
+\section{Number of jets}
+\begin{itemize}
+\item With 3 jets the networks cannot see the jet multiplicity, a main Pythia/Herwig difference (reco 3 jets 11.3\,\% vs 5.3\,\%). Step 2: truth mean \chisq\ 2.03 (10 jets) vs 2.38 (3 jets), $n_\text{jets}$ 79 vs 318 $\to$ \textbf{keep 10 jets}.
+\item 10 truth jets but only 3 reco jets: kin 2.94, $N_\text{jets}$ 242 (3/3: 3.32, 324; 10/10: $N_\text{jets}$ 113) $\to$ particle-level-only information cannot replace reco information.
+\end{itemize}
+
+\section{Jet ordering and matching}
+\begin{itemize}
+\item The ordering only defines observables (the network is permutation invariant); training with $\Delta R(\mu)$ ordering changes nothing.
+\item Matching study (\code{jet_matching_study.py}, 2M Pythia): with $p_T$ ordering the reco jet at rank 1/2/3 has the matched truth jet at the same rank in 81/64/62\,\% of events; with $\Delta R(\mu)$ ordering 89/75/65\,\%, but 6--10\,\% unmatched and soft jets pulled into the first slots. Only 51\,\% of events have all three ranks matching; closure is similar in rank-agree and rank-swap subsets $\to$ rank swaps are not the cause of the low-$p_T$ problem.
+\item $b$-tag ordering: the second $b$-jet is poorly closed (\chisq\ 15.3, Fig.~\ref{fig:ordering}).
+\end{itemize}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.48\textwidth,page=1]{jet_matching.pdf}\hfill
+\includegraphics[width=0.45\textwidth]{ordering_j2_pt.png}
+\caption{Left: jet matching study (\code{runs/jet_matching/jet_matching.pdf}, page 1): reco/truth rank agreement vs jet $p_T$ for $p_T$ and $\Delta R(\mu)$ ordering. Right: second jet $p_T$ for three orderings (PCBT + flavour run, each vs its own data): $p_T$-ordered \chisq\ 2.08, jets 1--3 by $\Delta R(\mu)$ 0.89, $b$-tagged jets first 15.26 (second $b$-jet poorly constrained).}
+\label{fig:ordering}
+\end{figure}
+
+\section{The low-\texorpdfstring{$p_T$}{pT} problem}
+\begin{itemize}
+\item Jets below $\approx140$\,GeV had large pulls. Tested (step 1+2, single classifier): flattening $n_\text{jets}$ or jet $p_T$ (as a different prior) $\to$ much worse (strong prior dependence of weakly constrained observables); $\Delta R$ orderings $\to$ no gain; inclusive jet $p_T$ (no ordering) still \chisq\ 32.
+\item Cause: soft-jet threshold migrations (jet response 1.10 at 20--30\,GeV, 23\,\% of reco jets below 30\,GeV vs 16\,\% at truth). The jet-threshold scan (Chapter~\ref{ch:sel}) confirmed it: the jet $p_T$ problems disappear at 30\,GeV.
+\end{itemize}
+
+\begin{lessons}
+\begin{itemize}
+\item Use 10 jets; the ordering is an observable definition only.
+\item Do not flatten priors for weakly constrained observables.
+\item Low-$p_T$ jet issues come from the 20\,GeV jet threshold; judge low-$p_T$ pulls only with ensembles.
+\end{itemize}
+\end{lessons}
+
+%=====================================================================
+\chapter{Flavour information}
+%=====================================================================
+
+\section{Definitions}
+\begin{itemize}
+\item PCBT bins \code{jet_GN2v01_Continuous_quantile}: $-1$ = $|\eta|>2.5$, 1 = fails all WPs, 2--5 between WPs, 6 = tightest. Cumulative $b$-efficiency $\geq6/5/4/3$: $\approx71/76/86/92\,\%$. Input: one-hot of the 7 categories.
+\item Truth flavour one-hot: $b$ (\code{nGhosts_bHadron > 0}), $c$ (\code{|PartonTruthLabelID| = 4}), light, gluon.
+\item $b$-tagging is generator universal (truth $b$ in the tightest bin 68.2\,\% P vs 67.5\,\% H).
+\end{itemize}
+
+\section{PCBT vs raw GN2 probabilities}
+\begin{table}[H]\centering\small
+\begin{tabular}{lccccc}
+\toprule
+truth \chisq\ (2026-10-19, single runs) & kin & $n_\text{jets}$ & incl.\ jet $p_T$ & $\mu$ $p_T$ & reco $n_\text{jets}$ \\
+\midrule
+no flavour & 2.13(15) & 112.7 & 27.4 & 3.0 & 17.1 \\
+\textbf{PCBT reco + truth flavour} & 2.13(14) & \textbf{54.5} & \textbf{15.8} & 5.2 & \textbf{4.9} \\
+raw GN2 + truth flavour & 3.69(17) & 55.4 & 22.7 & 12.5 & 4.9 \\
+PCBT\_u (position in bin) + flavour & 3.00(15) & 64.0 & 19.5 & 9.9 & 7.5 \\
+flavour at truth only & 2.08(14) & 119.0 & 29.0 & -- & 19.2 \\
+\bottomrule
+\end{tabular}
+\caption{PCBT + truth flavour halves the $n_\text{jets}$ non-closure and is calibratable. Raw probabilities carry generator-dependent information; the continuous extension (\code{pcbt_u}) is worse; flavour only at truth does nothing (the unfolder only learns what the classifier wants).}
+\end{table}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.45\textwidth]{pcbt_n_jets.png}\hfill
+\includegraphics[width=0.45\textwidth]{b_response_eff_b.png}
+\caption{Left: truth $N_\text{jets}$ (Herwig pseudo-data) for the Pythia prior (\chisq\ 391), AUSSIE without flavour (113) and with PCBT reco + truth flavour (54.5). Right: reconstruction efficiency of truth $b$-jets vs $p_T$ (\code{b_response_study.py}); Herwig and Pythia agree within 0.5\,\%, the efficiency drops to 0.58 at 20--25\,GeV.}
+\end{figure}
+
+\section{Reco/truth \texorpdfstring{$b$}{b}-tag mismatch}
+\begin{table}[H]\centering\small
+\begin{tabular}{lccccccc}
+\toprule
+WP & purity (truth $b$) & $c$ & light & $g$ & no match & $b$-eff & jet-2 position match \\
+\midrule
+$\geq4$ & 97.2\,\% & 1.2 & 0.4 & 0.6 & 0.8 & 77.7\,\% & 54.8\,\% \\
+$\geq5$ & 98.6\,\% & 0.4 & 0.2 & 0.2 & 0.6 & 71.0\,\% & 49.3\,\% \\
+$\geq6$ & 99.1\,\% & 0.2 & 0.1 & 0.1 & 0.5 & 66.1\,\% & 45.4\,\% \\
+\bottomrule
+\end{tabular}
+\caption{\code{jet_matching_study.py --btag}, 2M Pythia. Wrong tags mostly below 40\,GeV. The second position in a $b$-tag ordering is the weak point. Recommendation: PCBT $\geq4$ for orderings.}
+\end{table}
+
+\section{\texorpdfstring{$b$}{b}-jet response}
+Herwig vs Pythia: median response within 0.2--0.3\,\%, reco efficiency within 0.5\,\%, $b$-tag efficiency within 0.3\,\%. The $b$-jet observables' non-closure is therefore not a per-jet response effect but an event-level one (Chapter~\ref{ch:closure}).
+
+\begin{lessons}
+\begin{itemize}
+\item Use PCBT one-hot at reco and truth flavour at particle level (calibratable, best results).
+\item New information must enter at reco level as matched reco/truth pairs; particle-level-only features follow the prior.
+\item $N_b$ and the second $b$-jet are weakly constrained by reco and remain the hardest observables.
+\end{itemize}
+\end{lessons}
+
+%=====================================================================
+\chapter{Closure tests and non-closure}\label{ch:closure}
+%=====================================================================
+\begin{itemize}
+\item \textbf{Pythia--Pythia closure:} kin \chisq\ 2.60 $\to$ 1.06, reco push-forward $n_\text{jets}$ 6.6 $\to$ 0.7: the method closes when the detector response is identical.
+\item \textbf{Reweighted-Pythia pseudo-data (\code{rwp}):} Pythia reweighted at particle level to Herwig (two particle-level classifiers), so the truth changes but the response stays Pythia's. Unfolding this pseudo-data closes much better than Herwig ($N_\text{jets}$ 2.5/1.7 (baseline/PCBT) vs 113/55 with Herwig, subleading $b$-jet $p_T$ 0.7/2.4 vs 15/22), but not completely: third-jet $p_T$ 5.9/3.7, inclusive jet $p_T$ 23/19 (Section~\ref{sec:rwp}).
+\item \textbf{Interpretation:} the Herwig non-closure is response non-universality (hidden variables such as fragmentation, soft radiation, flavour composition: for the same $z$, Herwig and Pythia give different $x$). It is a detector-response modelling effect, not a failure of the method.
+\item The $t\bar t$-only sim test ruled out sample composition as the cause of the $n_\text{jets}$ non-closure.
+\end{itemize}
+\begin{figure}[H]\centering
+\includegraphics[width=0.45\textwidth]{rwp_n_jets.png}
+\caption{Reweighted-Pythia pseudo-data: truth $N_\text{jets}$ unfolds to \chisq\ 2.46 (no flavour) and 1.70 (PCBT + flavour), compared with 113 and 54.5 for Herwig pseudo-data (previous chapter).}
+\end{figure}
+\begin{lessons}
+\begin{itemize}
+\item Remaining non-closure with Herwig = response modelling; treat it as a modelling uncertainty.
+\item Split pseudo-data and sim by event number (independent halves), not by file.
+\end{itemize}
+\end{lessons}
+
+\section{Reweighting Pythia onto Herwig: the generator differences cannot be absorbed by one weight}\label{sec:rwp}
+\textbf{Setup} (2026-10-20; \code{make_reweighted_pseudodata.py}, runs \code{rwp_truthcls_rep1/2}, \code{rwp_cls_*}, \code{rwp_unf_*}; evaluation \code{heldout_eval/rwp}, \code{rwp_table}). Two particle-level classifiers Herwig vs.\ Pythia (\code{swap_levels=true}) are trained on the odd Pythia files; their averaged $\log r(z)$ is applied as an event weight to the independent even Pythia files. This is the best available ``single per-event weight'' that maps Pythia onto Herwig. Log-weights: mean 0.62, sd 0.45, range $[-4.0,\,4.0]$.
+
+\textbf{1. The reweighting itself does not reproduce Herwig.} Particle level, reweighted Pythia vs.\ Herwig (\chisq\ with the definition of October~20, i.e.\ normalised shapes, 15 bins):
+\begin{center}\small
+\begin{tabular}{lrr@{\hspace{2em}}lrr}
+\toprule
+observable & Pythia & reweighted & observable & Pythia & reweighted \\
+\midrule
+$\mu\,p_T$ & 29.6 & 1.5 & $N_\text{jets}$ & 1778 & 2.1 \\
+$j_1\,p_T$ & 209 & 1.6 & $N_\text{light}$ & 1717 & 2.5 \\
+$j_2\,p_T$ & 225 & 3.9 & $N_b$ & 214 & \textbf{18.6} \\
+$j_3\,p_T$ & 171 & 3.7 & MET & 92.7 & 2.4 \\
+$b_1\,p_T$ / $b_2\,p_T$ & 154 / 103 & 2.1 / 2.0 & $m_{j_1j_2}$ & 108 & 2.5 \\
+light$_1\,\eta$ & 13.3 & 2.4 & $\Delta R$(light$_1$,light$_2$) & 25.4 & 3.2 \\
+\bottomrule
+\end{tabular}
+\end{center}
+The reduction is large, but most observables stay at \chisq\ 1.5--4 and $N_b$ at 18.6: one weight per event, learned from the particle-level variables, does not bring Pythia onto Herwig in all observables at the same time. The same holds for the judges of 2026-10-28 (Section~\ref{sec:universality}): Pythia reweighted with the kinematics + flavour judge still gives AUC 0.722 under the judge with charged particles (prior 0.756), and the kinematics-only judge leaves 0.573 under the kinematics + flavour judge (prior 0.617). A weight learned on one set of variables does not correct the others.
+
+\textbf{2. Why.} Herwig and Pythia differ in the parton shower, hadronisation (cluster vs.\ string), $b$/$c$ fragmentation, underlying event and colour reconnection. A weight $r(z)$ on the Pythia events can only redistribute the events Pythia generates; it cannot change what happens inside an event that is not part of $z$:
+\begin{itemize}
+\item \emph{in $z$}: in principle the true ratio $p_H(z)/p_P(z)$ reproduces every $z$ observable, but it has to be learned in a high-dimensional space with discrete components (jet multiplicity, flavour); the classifier does not reach all of them (e.g.\ $N_b$);
+\item \emph{outside $z$}: fragmentation and the charged-particle content of the jets enter the detector response. For the same $z$, Herwig and Pythia produce different $x$ (Section~\ref{sec:universality}), so no weight on $z$ can reproduce Herwig at reco level and at particle level simultaneously.
+\end{itemize}
+
+\textbf{Update 2026-10-30: the particle-level reweighting itself works well with the current classifiers.} \code{plot_repeat_summary.py --reference} draws Pythia $\times\,r(z)$ with the 40\,GeV judges as ratio $r$ (the rwp construction for the current setup), normalised to the Herwig yield (the classifier constant is off by $+1.2\,\%$ for kin+flavour and $+4.3\,\%$ with charged particles, which alone gives \chisq\ 5--9 in absolute yields). Particle-level \chisq\ against Herwig (\code{summary_oct26/trkcut40}, absolute yields, 2026-10-29 definition):
+\begin{center}\small
+\begin{tabular}{lrrrr}
+\toprule
+ & Pythia & rwp baseline (kin+flavour) & AUSSIE no tracks & AUSSIE 64 tracks \\
+\midrule
+$\mu\,p_T$ / MET & 232 / 236 & 0.7 / 1.4 & 11.1 / 6.3 & 6.6 / 6.5 \\
+$j_1$--$j_4\,p_T$ & 156--247 & 1.6--2.7 & 1.7--3.7 & 1.6--3.9 \\
+$b_2\,p_T$ / $b_2\,\eta$ & 111 / 102 & 2.2 / 1.2 & 21.5 / 2.6 & 11.2 / 14.3 \\
+$N_\text{jets}$ / $N_b$ / $N_\text{light}$ & 764 / 867 / 642 & 4.5 / 1.2 / 5.0 & 49 / 41 / 51 & 5.0 / 88 / 5.2 \\
+\bottomrule
+\end{tabular}
+\end{center}
+With the current (larger, better trained) classifiers, one weight per event reproduces Herwig at particle level to \chisq\ $\approx 1$--5 in all low-level observables; the large $N_b$ residual of the October-20 reweighting (18.6) came from the weaker classifiers there. Hence the large non-closure of AUSSIE in the multiplicities and in $b_2\,p_T$ is \emph{not} a limit of reweighting at particle level; it arises from the reco-level information (generator-dependent response, Section~\ref{sec:universality}). The rwp baseline is the fair floor for the Herwig closure; every curve also gets $\chi^2_\text{ref}/N$ against it (variance of the difference of two weightings of the same Pythia events, $\sum_i(w_i\nu_i-w_ir_i)^2$, plus repeat spread; much more sensitive than \chisq\ against Herwig, e.g.\ prior $\approx 2000$).
+
+\textbf{3. Consequence for the closure tests.} The Herwig closure test cannot close completely with any unfolding that assigns one weight per Pythia event (AUSSIE, OmniFold, and in its binned version also a response-matrix unfolding with the Pythia response). It mixes the method with the generator differences. The reweighted-Pythia pseudo-data remove the response part by construction; there the unfolding closes much better, and the remaining non-closure (third-jet and inclusive jet $p_T$, $N_b$) reflects the imperfect reweighting and the method precision.
+
+\begin{lessons}
+\begin{itemize}
+\item It is impossible to reweight Pythia onto Herwig at reco \emph{and} particle level simultaneously with one per-event weight on $z$: the generators differ in properties that are not in $z$ (fragmentation, shower, hadronisation) and that change the detector response. At particle level alone, a well-trained classifier weight reaches \chisq\ $\approx 1$--5 in all low-level observables (update 2026-10-30; the October-20 reweighting left \chisq\ 1.5--4 and $N_b$ 18.6).
+\item Therefore the Herwig closure test cannot close completely; the residual non-closure is a generator / response-modelling effect and should be treated as a modelling uncertainty, not as a failure of AUSSIE.
+\item The cleanest method test is reweighted-Pythia pseudo-data (same response by construction); its residuals set the scale of what the method itself can achieve.
+\end{itemize}
+\end{lessons}
+
+%=====================================================================
+\section{\texorpdfstring{$tW$}{tW} in the simulation only: the \texorpdfstring{$t\bar t$}{ttbar}-only cross-check}\label{sec:tw}
+\textbf{Mismatch.} The track ntuples used for all 40\,GeV studies since 2026-10-24 (\code{data/trk_sim}, \code{data/trk_pseudodata}) contain Pythia $t\bar t$ (601229, 601230) + Pythia $tW$ DR (601352, 601355) as simulation, but Herwig $t\bar t$ only (601414, 601415) as pseudo-data. $tW$ is 1.9\,\% of the simulated events and 5\,\% of the weighted yield. Every unfolding with these samples has to remove the $tW$ events in addition to the generator difference.
+
+\textbf{Cross-check} (\code{tt40_notracks_cls/unf}, \code{data/trk_sim_ttbar} = symlinks to the $t\bar t$ files; judges \code{oracle_z_40_nt_tt}, \code{oracle_z_40_kin_tt}; summary \code{summary_oct26/tt40}): otherwise identical to \code{trk40_notracks} (40\,GeV fiducial, \code{fid_reco}, no tracks, PCBT, 4M+4M events, AutoDiff). Particle-level \chisq\ (absolute yields; the $t\bar t$+$tW$ numbers are from \code{summary_oct26/trk40}, i.e.\ on a held-out set with $tW$):
+\begin{center}\small
+\begin{tabular}{lccccc|c}
+\toprule
+ & $\mu\,p_T$ & $\mu\,\eta$ & $j_1\,p_T$ & $j_2\,p_T$ & MET & yield sim/data \\
+\midrule
+$t\bar t$+$tW$ vs.\ $t\bar t$ (\code{trk40_notracks}) & 11.1 & 0.5 & 1.7 & 3.7 & 6.3 & 1.000 \\
+$t\bar t$ vs.\ $t\bar t$ (\code{tt40_notracks}) & \textbf{2.7} & 1.5 & 2.3 & \textbf{1.7} & \textbf{3.8} & 0.996 \\
+$t\bar t$ vs.\ $t\bar t$, prior & 24.8 & 39.0 & 50.9 & 51.2 & 34.8 & 1.024 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Further particle-level \chisq\ of \code{tt40}: $j_3$/$j_4\,p_T$ 1.4/1.6, $b_1\,p_T$ 5.2, light$_1\,p_T$ 2.6; judge AUC (no tracks) 0.608 $\to$ 0.576, (kinematics only) 0.573 $\to$ 0.534. A classifier trained with $tW$ and applied to $t\bar t$-only events suppresses a whole population of hard $t\bar t$ events (plateau at $R_\theta\approx0.03$--0.3, Fig.~\ref{fig:tw}) that Herwig $t\bar t$ populates just like Pythia $t\bar t$.
+\begin{figure}[H]\centering
+\includegraphics[width=0.45\textwidth]{tt40_score_full.png}\hfill
+\includegraphics[width=0.45\textwidth]{tt40_score_tw_full.png}
+\caption{Full range of $R_\theta(x)$ on the $t\bar t$-only held-out events, Pythia $\times R_\theta(x)$. Left: $t\bar t$-only classifier --- one peak, $R_\theta\in[0.3,4]$, no isolated populations. Right: classifier trained with Pythia $t\bar t$+$tW$ --- low-$R$ plateau of $t\bar t$ events in the $tW$-like phase space.}
+\label{fig:tw}
+\end{figure}
+
+\textbf{Central jets only} (\code{tteta40_*}, new reader option \code{jet_eta_max=2.5}: jets with $|\eta|\geq2.5$ are dropped at both levels before ordering; the three-jet thresholds of the reco cut and of the fiducial region count central jets only; summary \code{summary_oct26/tteta40}). Motivated by the high-$R$ tail (forward jets, Section~\ref{sec:extreme}). $R_\theta$ now spans 0.32--3.0 (no event with $R>3$); reco \chisq\ improves ($\mu\,p_T$ 1.5, $j_1$/$j_2$/$j_3\,p_T$ 3.6/1.0/0.9, MET 1.2), particle level does not consistently ($\mu\,p_T$ 2.3, $j_1$/$j_2$/$j_3$ 2.4/3.6/2.9, MET 1.3, $b_1\,p_T$ 5.6, light$_1$ 4.5); judge AUC 0.599 $\to$ 0.567 (same reduction as without the cut). Different selection, so only the numbers are comparable.
+
+\begin{lessons}
+\begin{itemize}
+\item Check that simulation and pseudo-data contain the same processes; the $tW$ mismatch was a large part of the 40\,GeV non-closure ($\mu\,p_T$ 11 $\to$ 2.7, MET 6.3 $\to$ 3.8). The conclusions of Sections~\ref{sec:universality}--\ref{sec:ayo} were obtained with this mismatch.
+\item Forward jets produce the largest classifier weights, but removing them does not remove the remaining particle-level non-closure.
+\end{itemize}
+\end{lessons}
+
+%=====================================================================
+\chapter{Background subtraction}
+%=====================================================================
+\begin{itemize}
+\item Background composition (reco yield share): $t\bar t$ 83.9\,\%, W+jets 7.4\,\%, $tW$ 4.7\,\%, other single top 3.0\,\%, Z+jets 0.7\,\%, diboson 0.3\,\%. W/Z+jets have $\approx14\,\%$ negative weights.
+\item \textbf{Bug:} the reader used $\log|w|$, i.e.\ negative weights became positive. Fixed with \code{signed_weights} (losses and evaluation).
+\item Test (signal $t\bar t$+$tW$, matched events, 2 repeats, \code{runs/heldout_eval/bkgsub}, \code{bkg_subtraction_test.py}): pseudo-data = Herwig signal + independent half of the background; \textbf{particle-level subtraction} = unfolded total minus nominal particle-level background; \textbf{reco-level subtraction} = background template with negated weights added to the pseudo-data.
+\end{itemize}
+\begin{table}[H]\centering\small
+\begin{tabular}{lccc}
+\toprule
+abs.\ \chisq & particle-level sub. & reco-level sub. & no background (ref.) \\
+\midrule
+yield / truth & 0.999 & 1.001 & 0.999 \\
+$N_\text{jets}$ & 48.8 & 54.6 & 31.8 \\
+$N_b$ & 66.3 & 60.4 & 58.2 \\
+leading / subleading $b$-jet $p_T$ & 6.8 / 16.4 & 3.5 / 11.0 & 3.8 / 12.9 \\
+$m(bb)$ & 11.2 & 4.9 & 5.6 \\
+\bottomrule
+\end{tabular}
+\caption{Particle-level subtraction degrades the $b$ observables ($\nu$ also reweights the background, which does not cancel per bin); reco-level subtraction costs a bit in light jets.}
+\end{table}
+\begin{figure}[H]\centering
+\includegraphics[width=0.45\textwidth]{bkg_b2_pt.png}\hfill
+\includegraphics[width=0.53\textwidth]{overview_bkg.png}
+\caption{Left: subleading $b$-jet $p_T$ for the three methods. Right: overview of all low-level observables (shape \chisq) and AUCs; reco $R_\theta$ AUC 0.505/0.504/0.507, particle-level $\log\nu$ AUC 0.465/0.466/0.469.}
+\end{figure}
+\begin{lessons}
+\begin{itemize}
+\item Use reco-level subtraction with signed weights (the paper's $\pm1$ weighting).
+\item The test uses the same background MC on both sides: it tests the method, not the background modelling.
+\end{itemize}
+\end{lessons}
+
+%=====================================================================
+\chapter{Acceptance and efficiency}\label{ch:effake}
+%=====================================================================
+Adaptation of arXiv:2509.02708 (Butter, Huetsch, Mikuni, Nachman, Palacios Schweitzer).
+\begin{itemize}
+\item Event categories: \textbf{matched} (reco and fiducial particle level), \textbf{miss} (particle level only), \textbf{fake} (reco only, incl.\ matched non-fiducial).
+\item \textbf{Acceptance} $\delta(x)=P(\text{fiducial}\,|\,x)$: classifier on sim (\code{nonfid_reco} vs \code{fid_reco}, equal counts), applied to the pseudo-data reco weights (\code{apply_acceptance.py}).
+\item \textbf{Implicit efficiency:} apply $\nu(z)$ (learned on matched events) also to the sim misses. \textbf{Explicit efficiency:} matched $\times\,\nu/\varepsilon(z)$ with an efficiency classifier (\code{fid_miss} vs \code{fid_reco}). Misses never enter the training.
+\item Plots (\code{plot_effake_clean.py}): open circles = fiducial truth (matched + misses), filled squares = matched part, blue = implicit, green = explicit $\varepsilon$, orange = matched only (vs matched truth), grey = prior, red = without $\delta$.
+\end{itemize}
+
+\begin{table}[H]\centering\footnotesize
+\begin{tabular}{lrrrrr}
+\toprule
+selection, sample & matched events & misses & fakes & efficiency & fake fraction \\
+\midrule
+40\,GeV, Pythia $t\bar t$ & 22,318,173 & 18,385,621 & 6,777,321 & 55.1\,\% & 13.5\,\% \\
+40\,GeV, Herwig $t\bar t$ & 10,849,378 & 9,083,661 & 3,361,646 & 54.7\,\% & 13.9\,\% \\
+25\,GeV ($\mu$ 25, jets 20), Pythia $t\bar t$ & 50,147,548 & 40,105,006 & 12,205,813 & 56.8\,\% & 8.5\,\% \\
+25\,GeV, Pythia $tW$ & 910,003 & 986,847 & 110,405 & 48.0\,\% & 10.8\,\% \\
+25\,GeV, Herwig $t\bar t$ & 24,813,657 & 20,296,235 & 6,028,430 & 56.2\,\% & 8.5\,\% \\
+\bottomrule
+\end{tabular}
+\caption{Event categories (full samples). Efficiency = matched/(matched+miss) with particle-level weights; fake fraction = fake/(matched+fake) with reco weights. Dilepton $t\bar t$ contributes $\approx36$--40\,\% fakes (lost second lepton).}
+\end{table}
+
+\begin{table}[H]\centering\small
+\begin{tabular}{lccc}
+\toprule
+40\,GeV, $t\bar t$ (\code{effake2}) & Pythia closure & Herwig, with $\delta$ & Herwig, no $\delta$ \\
+\midrule
+prior / truth & 1.0002 & 1.0231 & 1.0231 \\
+\textbf{unfolded / truth (implicit)} & \textbf{1.0003} & \textbf{1.0032} & 1.2297 \\
+explicit $\varepsilon$ / truth & 0.9943 & 0.9916 & 1.2156 \\
+efficiency truth/sim/unfolded & 55.15/55.13/55.13 & 54.73/55.14/54.86 & -- \\
+\bottomrule
+\end{tabular}
+\caption{Fiducial yields. The acceptance correction is essential (without $\delta$: +23\,\%); the explicit $\varepsilon$ is 0.6--0.8\,\% low (classifier bias) $\to$ implicit preferred, explicit as cross-check.}
+\end{table}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.45\textwidth]{sel40_j1_pt.png}\hfill
+\includegraphics[width=0.53\textwidth]{overview_sel.png}
+\caption{Left: leading jet $p_T$ at 40\,GeV with acceptance/efficiency: implicit (blue, abs.\ \chisq\ 2.68), explicit $\varepsilon$ (4.57), matched only (3.17), prior (93), without $\delta$ (3930). Right: overview of all selections (\code{summary_oct26/overview.pdf}): shape \chisq\ unfolded vs prior per low-level observable, and AUCs; the yield closes within 0.5\,\% at every threshold, the particle-level $\log\nu$ AUC is $\approx0.465$ everywhere.}
+\end{figure}
+
+\begin{pitfall}
+In \code{latents.pdf} the ratio was offset because acceptance and efficiency were applied inconsistently; the particle-level reference now contains only reconstructed fiducial pseudo-data events with $\delta$ divided out (\code{src/utils/effake.py}). The full fiducial result is only in \code{effake.pdf}.
+\end{pitfall}
+
+\begin{lessons}
+\begin{itemize}
+\item Keep the particle-level selection close to the reco selection (same cuts at both levels): the old loose selection had 71\,\% misses and pure prior extrapolation.
+\item Implicit efficiency works; the acceptance classifier is mandatory.
+\item The acceptance/efficiency costs mainly in the multiplicities ($N_\text{jets}$ 174 vs 97 matched-only at 40\,GeV); per relative bias the full result is about as accurate.
+\end{itemize}
+\end{lessons}
+
+%=====================================================================
+\chapter{Event selections and \texorpdfstring{$p_T$}{pT} thresholds}\label{ch:sel}
+%=====================================================================
+\begin{itemize}
+\item Fiducial definitions (\code{FIDUCIAL_DEFS}): \code{reco} = 40\,GeV ($\mu$+jets, $\mu\geq40$, three leading jets $\geq40$, $\geq1$ $b$ with $|\eta|<2.5$); \code{lowpt} = same with $\mu\geq25$ (effective, upstream), jets $\geq20$; \code{j30}, \code{j35}. Reco cuts via \code{reco_jet_pt_min}, \code{reco_mu_pt_min}.
+\item \textbf{$tW$ handling:} sim $t\bar t$+$tW$ vs Herwig $t\bar t$ only biases the $b$ observables (subleading $b$-jet $p_T$ 141, $N_b$ 254). Option 1 ($t\bar t$+$tW$ on both sides, independent halves of the Pythia $tW$) and Option 2 ($t\bar t$ only) fix this by 3--7$\times$. Option 1 is the physical WbWb definition.
+\end{itemize}
+\begin{table}[H]\centering\small
+\begin{tabular}{lcccc}
+\toprule
+jet threshold (Option 2, acc.+eff., abs.\ \chisq) & 20 & 30 & 35 & 40 ($\mu$ also 40) \\
+\midrule
+fiducial yield & 2.72M & 2.40M & 2.16M & 1.31M \\
+prior / unfolded yield & 1.004/1.002 & 1.010/1.000 & 1.016/1.004 & 1.023/1.003 \\
+leading jet $p_T$ & 21.9 & 6.4 & 5.5 & 2.6 \\
+leading light-jet $p_T$ & 116 & 12.1 & 12.4 & 4.5 \\
+$N_\text{jets}$ & 394 & 417 & 216 & 174 \\
+$N_b$ / subleading $b$ $p_T$ & 94 / 19.5 & 81 / 38.6 & 91 / 35.2 & 81 / 10.2 \\
+\bottomrule
+\end{tabular}
+\caption{Jet-threshold scan. Jet $p_T$ problems are threshold-driven (3--10$\times$ better from 20 to 30\,GeV), multiplicities are not (response modelling). Recommendation: 30\,GeV (88\,\% of the 20\,GeV statistics).}
+\end{table}
+
+\begin{pitfall}
+The first 25\,GeV track comparison (\code{trk_*}, also the large-network, auxiliary-task, near-jet and 20M runs) used \code{event_selection=matched} without the particle-level fiducial definition ($\mu$+jets, $\geq1$ $b$-jet with $|\eta|<2.5$), unlike the 40\,GeV runs (\code{fiducial=reco}, \code{fid_reco}). Comparisons across thresholds must use identical definitions; the 25\,GeV comparison is being rerun as \code{fid25_*} with \code{fiducial=lowpt}, \code{event_selection=fid_reco} (results: \code{summary_oct26/trk25_fid}, pending at v1).
+\end{pitfall}
+
+\begin{lessons}
+\begin{itemize}
+\item Same cuts at reco and particle level, and the same definition across thresholds; only the thresholds may differ.
+\item Signal = $t\bar t$ + $tW$ consistently in sim and pseudo-data.
+\item 30\,GeV jets is the preferred compromise.
+\end{itemize}
+\end{lessons}
+
+%=====================================================================
+\chapter{Track information}\label{ch:tracks}
+\section{Ntuples and inputs}
+\begin{itemize}
+\item STDM derivations (\code{daod_stdm}, 2.6\,TB), FastFrames \code{ntuples_config_trk.yml}, parquet \code{data/trk_sim} ($t\bar t$+$tW$), \code{data/trk_pseudodata}.
+\item No primary vertex stored $\to$ estimated (window with max $\sum\min(p_T,50)^2$). Reco tracks: tight, $p_T\geq1$\,GeV, $|\eta|<2.5$, $|\Delta z_0\sin\theta|<0.5$\,mm $\to$ $\approx36$/event, 91\,\% hard scatter. Truth: charged particles, $p_T\geq1$\,GeV, $|\eta|<2.5$ $\to$ $\approx42$/event. Store the PV in future productions.
+\item 64 track tokens (4-vector with pion mass + flags is\_track, charge); memory peak $\approx135$--155\,GiB per training at load.
+\end{itemize}
+
+\section{Results}
+\begin{table}[H]\centering\small
+\begin{tabular}{lcccc}
+\toprule
+truth \chisq, standard net, 4M, 2 repeats & 40\,GeV no trk & 40\,GeV trk & 25\,GeV$^*$ no trk & 25\,GeV$^*$ trk \\
+\midrule
+$N_\text{jets}$ & 73 & \textbf{12} & 163 & \textbf{27} \\
+$N_\text{light}$ & 64 & 24 & 208 & 57 \\
+subleading $b$-jet $p_T$ & 22 & 2.0 & 44 & 3.3 \\
+$\mu$ $p_T$ & 16 & 5.5 & 22 & 13 \\
+leading / 3rd jet $p_T$ & 2.7 / 7.0 & 1.1 / 1.7 & 4.2 / 4.7 & 7.7 / 10.5 \\
+$N_b$ & \textbf{58} & 218 & \textbf{150} & 491 \\
+leading jet $\eta$ & 2.9 & 4.1 & 7.6 & 16 \\
+judge AUC (no tracks), prior 0.617 / 0.608 & \textbf{0.582} & 0.590 & \textbf{0.577} & 0.582 \\
+\bottomrule
+\end{tabular}
+\caption{With vs without tracks. $^*$25\,GeV with the old matched selection (no particle-level $b$-jet requirement). Tracks fix the multiplicities and the subleading $b$-jet, but hurt $N_b$ and $\eta$; at 25\,GeV they also worsen all jet $p_T$s, at 40\,GeV they improve them. Under the fair judge (no tracks) the no-tracks unfolders are slightly ahead.}
+\end{table}
+
+\begin{itemize}
+\item \textbf{Large network} (embedding 128, 6 blocks, 2.2M parameters): no consistent gain.
+\item \textbf{GN2-style auxiliary task} (track origin: pileup/fake, primary, from $b$, from $c$, other; loss weight 0.5 in training only, validation on the classifier loss): best $N_\text{jets}$ (23) and $\eta$ (6.5), but leading jet / $b$-jet $p_T$ 52/51 (single run, needs repeats).
+\item \textbf{Tracks within $\Delta R<0.4$ of jets:} subleading $b$-jet $p_T$ 1.9, $\mu$ $p_T$ 6.2, but $N_\text{light}$ 152 (multiplicity gain lost).
+\item \textbf{20M events:} helps both; tracks $N_\text{light}$ 22, $N_b$ 373.
+\end{itemize}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.45\textwidth]{trk40_n_b.png}\hfill
+\includegraphics[width=0.45\textwidth]{trk40_judge_notracks.png}
+\caption{40\,GeV. Left: truth $N_b$: the track network moves events from 2 to 1 and 3 $b$-jets (\chisq\ 218 vs 58 without tracks). Right: the independent judge without tracks: prior AUC 0.617, no tracks 0.582, tracks 0.590; both reweightings remove only about a third of the Herwig/Pythia difference the judge sees.}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.49\textwidth]{overview_trk40.png}\hfill
+\includegraphics[width=0.49\textwidth]{overview_trk25.png}
+\caption{Overview pages for the 40\,GeV track comparison (left) and the old-selection 25\,GeV comparison with all variants (right, superseded by \code{trk25_fid}).}
+\end{figure}
+
+\begin{lessons}
+\begin{itemize}
+\item Tracks are a trade-off, not an overall gain: choose by target observables (multiplicities: yes; $N_b$, $b$-jet kinematics: no, for now).
+\item The track unfolder produces extreme weights (Chapter~\ref{ch:weights}); this is the main problem to solve before tracks can help overall.
+\item Always compare with a judge without truth tracks.
+\end{itemize}
+\end{lessons}
+
+\section{Tightened track selection: \texorpdfstring{$p_T>10$\,GeV}{pT > 10 GeV}, \texorpdfstring{$|z_0\sin\theta|<3$\,mm}{|z0 sin theta| < 3 mm}}\label{sec:trkcut}
+\textbf{Motivation:} remove pile-up tracks. \textbf{Finding on the inputs:} the track ntuples already contain only tracks with $|\Delta z_0\sin\theta|<0.5$\,mm (TightPrimary, vertex-associated), so a 3\,mm cut removes nothing; the $p_T$ cut does all the work: pile-up fraction (\code{trk_ftagTruthOriginLabel}) 8.0\,\% $\to$ 0.36\,\%, 11.8\,\% of the tracks kept, $\approx 5$ tracks per event (32 tokens cover 99.97\,\% of the events), fraction from $b$ decays 14\,\% $\to$ 31\,\%. The same $p_T$ cut is applied to the particle-level charged particles. New reader options \code{tracks_pt_min} [GeV] and \code{tracks_dz0sintheta_max} [mm] (also passed to the held-out evaluation).
+
+\textbf{Runs:} \code{trkcut40_tracks_rep1/2} (40\,GeV, \code{fid_reco}, 4M events, same network as \code{trk40}); evaluation \code{summary_oct26/trkcut40}, weights \code{weights40_trkcut}.
+\begin{center}\small
+\begin{tabular}{lrrr}
+\toprule
+ & no tracks & 64 tracks ($p_T>1$) & 32 tracks ($p_T>10$) \\
+\midrule
+classifier val.\ loss (best) & 0.1075 & 0.0996 & 0.1070 \\
+reco AUC $\log R_\theta(x)$ & 0.506 & 0.535 & 0.509 \\
+$\nu$-page AUC & 0.462 & 0.480 & 0.481 \\
+ESS/ESS$_\text{prior}$ & 0.93 & 0.56 & 0.89 \\
+judge AUC, no tracks (prior 0.617) & 0.582 & 0.590 & 0.590 \\
+judge AUC, with tracks (prior 0.756) & 0.744 & 0.607 & 0.732 \\
+\midrule
+\chisq\ $\mu\,p_T$ / MET & 11.1 / 6.3 & 6.6 / 6.5 & 2.6 / 1.9 \\
+\chisq\ $b_2\,p_T$ / $b_2\,\eta$ & 21.5 / 2.6 & 11.2 / 14.3 & 5.4 / 4.7 \\
+\chisq\ $N_\text{jets}$ / $N_b$ / $N_\text{light}$ & 49 / 41 / 51 & 5.0 / 88 / 5.2 & 56 / 61 / 51 \\
+\bottomrule
+\end{tabular}
+\end{center}
+(particle level, mean over 2 repeats each.)
+\begin{itemize}
+\item With $p_T>10$\,GeV the tracks add almost no reco information (only 7\,\% of the classifier-loss gain of the soft tracks): the Herwig/Pythia separation by tracks lives in the soft (1--10\,GeV) charged particles, i.e.\ the fragmentation, not in pile-up (identical overlay in both samples).
+\item No extreme-$\nu$ tail any more (ESS 0.89, minimum $\nu\approx 0.1$ instead of $10^{-9}$), and the $\nu$ over-dispersion is smaller than without tracks.
+\item Muon $p_T$, MET and $b_2$ kinematics improve clearly compared with no tracks; the multiplicities ($N_\text{jets}$, $N_\text{light}$) stay at the no-track level and $N_b$ gets worse. The soft-track run remains best for the multiplicities and worst for $N_b$ and $\eta$.
+\end{itemize}
+\begin{figure}[H]\centering
+\includegraphics[width=0.9\textwidth]{trkcut_weights_dist.png}
+\caption{Weight distributions for 40\,GeV without tracks, with 64 soft tracks and with 32 tracks $p_T>10$\,GeV (\code{weights40_trkcut}). Right: the extreme-$\nu$ tail of the soft-track unfolder disappears with the tightened selection.}
+\end{figure}
+
+\section{\texorpdfstring{$b$}{b}-label-only particle-level flavour}\label{sec:bflav}
+Unfolders with only the $b$ flag at particle level (\code{truth_flavour=b}, \code{bflav40_notracks}, \code{bflav40_tracks}, same classifiers as \code{trk40}; \code{summary_oct26/bflav40}): identical to the full $b$/$c$/light/gluon labels within the repeat scatter, both without tracks ($\nu$ AUC 0.462 vs 0.462; judges kin 0.531/0.531, kin+$b$ 0.537/0.537, kin+flavour 0.583/0.583) and with tracks ($\nu$ AUC 0.484 vs 0.480; judge with tracks 0.607 vs 0.609; $N_b$ \chisq\ 227 vs 232). The unfolder did not use the $c$/light/gluon labels; the extra labels are not the cause of the over-dispersion (Section~\ref{sec:universality}).
+
+%=====================================================================
+%=====================================================================
+\chapter{Event weights and regularisation}\label{ch:weights}
+%=====================================================================
+\section{What happens to the weights}
+\begin{itemize}
+\item \textbf{Step 1 is calibrated:} in bins of $R_\theta(x)$ the true Herwig/Pythia ratio lies on the diagonal (0.15--4).
+\item \textbf{Step 2 fulfils its objective:} the mean $\nu$ of the Pythia events in bins of $R_\theta(x)$ equals $R_\theta$.
+\item \textbf{But $\nu$ is over-dispersed:} in bins of $\nu$ the true ratio is flatter than the diagonal (no tracks: $\nu\approx0.4$ $\leftrightarrow$ true 0.6; tracks: $\nu\approx0.01$ $\leftrightarrow$ 0.25, $\nu\approx10^{-6}$--$10^{-8}$ $\leftrightarrow$ $\approx0.2$). The loss constrains only the mean of $\nu$ over all $z$ leading to the same $x$; the spread within is unconstrained and the network fills it. This is what pushes the $\log\nu$ AUC below 0.5.
+\item \textbf{Track unfolder:} 11.5\,\% of Pythia events get $\log\nu<-3$ (both repeats, 70\,\% overlap, correlation 0.85); the classifier asks for a weight $\approx0.39$ for these events, the unfolder gives 0.0095. Effective sample size 0.56 (no tracks 0.93). The suppression is independent of every jet-level observable (2D plots) and the truth record is clean (charges, $p_T$, masses, muon in the particle list in 99.9\,\% of events).
+\end{itemize}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{weights40_calibration.png}
+\caption{Calibration curves at 40\,GeV (\code{weights_study.py}, \code{runs/heldout_eval/weights40}). Left: step 1 is calibrated. Middle: true ratio in bins of $\nu$ is flatter than the diagonal (over-dispersion), extreme for the track unfolder. Right: $\langle\nu\rangle$ in bins of $R_\theta$ follows the diagonal.}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{weights40_dist.png}
+\caption{Left: MC weights (Pythia bimodal at $\approx0.3\times$ and $1.5\times$ the mean, presumably run periods / samples) and Pythia weight $\times\,\nu$. Right: $\nu(z)$: no tracks 0.03--3 (ESS 0.93), tracks $10^{-9}$--30 (ESS 0.56), no tracks with penalty $\lambda=0.05$ 0.1--3 (ESS 0.95).}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{weights40_2d_tracks.png}
+\caption{Track unfolder, $\nu(z)$ vs muon / jet / $b$-jet $p_T$ (colour: per-column normalised distribution). The tail to $\nu\approx10^{-4}$ is present at all values; white: $\langle\nu\rangle$ per bin, red: true Herwig/Pythia ratio of the observable --- they agree.}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{weights40_2d_notracks.png}
+\caption{No-tracks unfolder, $\nu(z)$ vs $\eta$, MET and multiplicities: a broad band 0.05--3 everywhere; $\langle\nu\rangle$ follows the true ratio including the $N_\text{jets}$ slope, except at $N_b=0$ (true ratio $\approx1.6$, $\langle\nu\rangle\approx1.0$).}
+\end{figure}
+
+\section{Origin of the over-correction: the detector response is not generator independent}\label{sec:universality}
+\textbf{Question.} Neither negative MC weights ($0.4\,\%$ of the events, same pattern in Herwig and Pythia; all runs use $|w|$ consistently) nor the extra $c$/light/gluon labels ($b$-label-only unfolder identical: $\nu$-page AUC 0.462, judges unchanged) explain why $\nu$ is too extreme. \textbf{Test} (\code{scratchpad/diag/universality.py}, cached held-out predictions, no-tracks AUSSIE \code{trk40_notracks_rep1}): the judges estimate the true particle-level ratio $r(z)=p_H(z)/p_P(z)$. If the response $p(x|z)$ were the same for Herwig and Pythia, $r$ would itself solve Eq.~\eqref{eq:unfold}, $\mathbb{E}_P[r(z)|x]=R(x)$.
+
+\begin{center}\small
+\begin{tabular}{rrrrrr}
+\toprule
+$R_\theta(x)$ & true H/P (reco) & $\mathbb{E}[\nu|x]$ & $\mathbb{E}[r_J|x]$ tracks & $\mathbb{E}[r_J|x]$ kin+flav & $\mathbb{E}[r_J|x]$ kin \\
+\midrule
+0.604 & 0.623 & 0.634 & 0.704 & 0.741 & 0.779 \\
+0.807 & 0.818 & 0.825 & 0.865 & 0.877 & 0.888 \\
+1.005 & 0.998 & 1.008 & 1.038 & 0.979 & 0.957 \\
+1.164 & 1.144 & 1.136 & 1.179 & 1.065 & 1.021 \\
+1.432 & 1.393 & 1.300 & 1.394 & 1.221 & 1.135 \\
+\bottomrule
+\end{tabular}
+\end{center}
+(5 of 12 quantile bins of $R_\theta$ on Pythia.) Further numbers: sd$(\log\nu)=0.334$ vs.\ sd$(\log r_J)=0.28$ (kin), 0.34 (kin+$b$), 0.49 (kin+flavour); regression slope of $\log r_J$ on $\log\nu$ = 0.41--0.58 (the ``shrink by 0.6'' found in the calibration curves). Reco closure of the judge weights (AUC Herwig vs.\ reweighted Pythia under $\log R_\theta(x)$, prior 0.559): AUSSIE $\nu$ 0.506, judge with tracks 0.507, kin+flavour 0.524, kin+$b$ 0.528, kin 0.533.
+
+\textbf{Interpretation.}
+\begin{itemize}
+\item Step 1 is fine: $R_\theta$ agrees with the true reco ratio in every bin.
+\item The true particle-level ratio in the \emph{no-track} variables (jets, muon, MET, flavour) is much flatter in $x$ than $R(x)$ and does not close at reco level: the Herwig/Pythia difference at reco level is larger than the particle-level difference in these variables can produce through a common detector response. Hence $p_H(x|z)\neq p_P(x|z)$ for this $z$: the response depends on particle-level properties that are not in $z$ (fragmentation / charged-particle content $\to$ jet energy response, $b$-hadron fragmentation $\to$ $b$-tagging, quark/gluon composition).
+\item AUSSIE enforces $\mathbb{E}[\nu|x]=R(x)$ exactly, so it has to attribute the response-induced reco differences to the kinematics in $z$: $\nu$ becomes more extreme than the true ratio by a factor $\approx 1/0.6$, the kinematic tails are over-corrected, and the judges stay away from 0.5. This is a property of the problem, not of the network; it is independent of seeds, ensembles, labels and weights (as observed).
+\item With truth charged particles in $z$ the judge ratio nearly satisfies the unfolding equation (last-bin 1.394 vs.\ true 1.393; reco AUC 0.507): the response becomes almost universal once the fragmentation is part of $z$. The soft particles carry this information, which is consistent with the tightened-track classifier (pT $>10$\,GeV) losing almost all of the track gain.
+\item In a binned unfolding with the Pythia response the same non-closure appears; it is usually quoted as the hadronisation / parton-shower modelling uncertainty of the response.
+\end{itemize}
+
+\begin{lessons}
+The over-correction of $\nu$ in the Herwig closure test comes from a generator-dependent detector response in the unfolded variables: the true particle-level ratio does not satisfy the unfolding equation, so any exact unfolder must over-correct. This is confirmed by the reweighted-Pythia pseudo-data (\code{rwp}, Chapter~\ref{ch:closure}): there the truth is Herwig-like but the response is Pythia's by construction, and AUSSIE closes much better ($N_\text{jets}$ \chisq\ 1.7--2.5 vs.\ 55--113 with Herwig; residual non-closure in Section~\ref{sec:rwp}). Treat the Herwig non-closure as a response-modelling systematic, or add the response-relevant particle-level information (fragmentation/charged content) to $z$ in a compact form.
+\end{lessons}
+
+\section{Regularisation tests without tracks (40\,GeV)}
+\begin{table}[H]\centering\footnotesize
+\begin{tabular}{lcccccccc}
+\toprule
+& baseline & ens.\ 3 & WD 0.05 & pat.\ 3 & $\lambda$ 0.01 & $\lambda$ 0.05 & l2\_unbiased & prior \\
+\midrule
+judge AUC (no tracks) & 0.583 & 0.583 & 0.583 & 0.583 & 0.586 & 0.591 & 0.598 & 0.617 \\
+$\log\nu$ AUC & 0.462 & 0.464 & 0.462 & 0.463 & 0.468 & 0.479 & 0.327 & -- \\
+reco $R_\theta$ AUC & 0.506 & 0.506 & 0.506 & 0.506 & 0.508 & 0.516 & 0.513 & -- \\
+$N_\text{jets}$ & 63 & 63 & 62 & 61 & 50 & \textbf{21} & 43 & 366 \\
+$N_b$ & 60 & 59 & \textbf{50} & 58 & 62 & 102 & 148 & 290 \\
+$\mu$ $p_T$ & 15.4 & 16.1 & 15.4 & 13.3 & 12.4 & \textbf{7.2} & 52 & 21 \\
+leading jet $p_T$ & 2.9 & 2.9 & 2.5 & 1.9 & 2.1 & \textbf{1.3} & 83 & 32 \\
+subleading $b$-jet $p_T$ & 17.7 & 17.6 & 17.8 & 16.9 & 13.7 & \textbf{8.8} & 21 & 12.6 \\
+leading jet $\eta$ & 3.1 & 3.0 & 2.8 & 2.8 & 2.8 & 2.1 & 42 & 1.6 \\
+\bottomrule
+\end{tabular}
+\caption{Same step-1 classifier for all (\code{summary_oct26/reg40}). The ensemble changes nothing (the over-correction is systematic, not noise); weight decay and early stopping do little; \code{l2_unbiased} fails. The log-weight penalty (\code{+model.logw_penalty}, $\lambda\langle\log^2\nu\rangle$) improves most low-level observables 1.5--3$\times$ but worsens $N_b$ and slightly the judge AUC.}
+\end{table}
+
+\section{Regularisation tests with tracks (40\,GeV)}
+\begin{table}[H]\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccccc}
+\toprule
+& no trk & no trk, $\lambda$ 0.05 & trk & trk, bound 3 & trk, $\lambda$ 0.01 & trk, $\lambda$ 0.05 \\
+\midrule
+judge AUC no trk (prior 0.617) & 0.583 & 0.591 & 0.590 & 0.590 & 0.592 & 0.594 \\
+judge AUC trk (prior 0.756) & 0.744 & 0.747 & 0.609 & 0.605 & 0.614 & 0.628 \\
+$\log\nu$ AUC & 0.462 & 0.479 & 0.480 & 0.487 & 0.494 & 0.519 \\
+$N_\text{jets}$ / $N_\text{light}$ & 63 / 58 & 21 / 33 & 10.3 / 25 & 8.0 / 23 & 11.0 / 24 & 16.4 / 27 \\
+$N_b$ & 61 & 102 & 221 & 223 & 226 & 229 \\
+$\mu$ $p_T$ & 14.9 & 7.2 & 6.1 & 4.5 & 6.2 & 4.6 \\
+subleading $b$-jet $p_T$ & 19.3 & 8.8 & 2.5 & 2.3 & 1.4 & 1.6 \\
+leading jet $\eta$ & 2.3 & 2.1 & 3.5 & 4.0 & 3.3 & 4.2 \\
+\bottomrule
+\end{tabular}
+\caption{Track regularisation (\code{summary_oct26/regtrk40}; bound: $\log\nu=A\tanh(\text{raw}/A)$, $A=3$, \code{+model.logw_bound}). The bound and the penalty remove the extreme tail but neither changes $N_b$ or the judge AUC; $\lambda=0.05$ overshoots to under-dispersion ($\log\nu$ AUC 0.519). The combined bound + $\lambda=0.01$ run was still training at v1.}
+\end{table}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{weights40_trkreg_dist.png}
+\caption{Track unfolder weights with regularisation (\code{runs/heldout_eval/weights40_trkreg}): the bound piles the tail up at $e^{-3}\approx0.05$; the penalties remove it (ESS 0.56 $\to$ 0.57--0.60).}
+\end{figure}
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{weights40_trkreg_calibration.png}
+\caption{Track regularisation calibration curves: with $\lambda=0.05$ the low-$\nu$ end turns steeper than the diagonal (weights now less extreme than the true ratio) and $\langle\nu\rangle$ no longer follows $R_\theta$ at small $R_\theta$ (right).}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.49\textwidth]{overview_reg40.png}\hfill
+\includegraphics[width=0.49\textwidth]{overview_regtrk40.png}
+\caption{Overview pages of the regularisation tests without (left) and with tracks (right).}
+\end{figure}
+
+\begin{lessons}
+\begin{itemize}
+\item The gradient-norm loss leaves the spread of $\nu$ within a reco configuration unconstrained; the result is over-dispersed weights, extreme with tracks.
+\item A log-weight penalty is the only effective knob so far; it trades $N_b$ against most other observables. $\lambda\approx0.01$--0.03 is a candidate.
+\item None of the regularisers solves $N_b$ / the flavour composition. A targeted alternative: penalise the spread of $\nu$ among events with similar $R_\theta(x)$.
+\end{itemize}
+\end{lessons}
+
+\section{Suggestions of the AUSSIE authors (A.~Ore, 2026-10-30)}\label{sec:ayo}
+Diagnosis by the authors: the AutoDiff loss (tangent-kernel norm of the classifier gradient) mainly corrects the classifier score and leaves the spread of $\nu$ in directions orthogonal to it unconstrained. Suggestions, each tested separately against the AutoDiff baseline (batch 1024, no tracks, 40\,GeV, same step-1 classifier \code{trk40_notracks_rep1_cls}; summaries \code{summary_oct26/ayo40_*}, weights \code{weights40_*}):
+(i) smaller AutoDiff batch (Appendix~B of the paper: small batches bias towards smaller weight variance); (ii) Gaussian-kernel loss with \code{K.fill_diagonal_(fill_diag)}, $\text{fill\_diag}\in\{0,10^{-4},10^{-2},1\}$; (iii) a more expressive step-1 classifier.
+
+\subsection{(i) Batch size}
+\begin{center}\small
+\begin{tabular}{lccc|cc}
+\toprule
+ & \multicolumn{3}{c|}{no tracks} & \multicolumn{2}{c}{64 tracks} \\
+ & b1024 & b256 & b128 & b1024 & b256 \\
+\midrule
+reco AUC $\log R_\theta(x)$ & 0.506 & 0.514 & 0.519 & 0.535 & 0.552 \\
+judge AUC, no tracks (prior 0.617) & 0.583 & 0.592 & 0.594 & 0.590 & 0.593 \\
+ESS/ESS$_\text{prior}$ & 0.93 & 0.95 & 0.96 & 0.56 & 0.64 \\
+\midrule
+\chisq\ $N_\text{jets}$ / $N_\text{light}$ & 63 / 58 & 43 / 60 & \textbf{20} / 42 & 16 / 31 & 24 / 39 \\
+\chisq\ $N_b$ & \textbf{61} & 85 & 92 & 232 & 258 \\
+\chisq\ $b_2\,p_T$ / MET & 23 / 6.7 & 12 / 3.7 & 11 / 3.7 & 22 / 12 & 35 / 14 \\
+\chisq\ $\mu\,p_T$ & 15 & 13 & 12 & 9.2 & 14 \\
+\bottomrule
+\end{tabular}
+\end{center}
+(particle level; \code{ayo_b256}, \code{ayo_b128}, \code{ayo_trk_b256} with 40 epochs max.) Smaller batches narrow the weights slightly as predicted and improve the jet multiplicity, $b_2\,p_T$ and MET, but worsen $N_b$, the reco closure and the judge AUC: the errors move between observables. With tracks the extreme tail ($\nu\sim10^{-9}$--$10^{-4}$) almost disappears, but every observable gets worse.
+\begin{figure}[H]\centering
+\includegraphics[width=0.49\textwidth]{weights40_batch_dist.png}\hfill
+\includegraphics[width=0.49\textwidth]{weights40_batch_trk_dist.png}
+\caption{Weights for batch 1024/256/128 without tracks (left) and 1024/256 with tracks (right).}
+\end{figure}
+
+\subsection{(ii) Gaussian-kernel loss --- not conclusive here, see Section~\ref{sec:kernelpc}}
+\code{KernelUnfolder} with a median-distance bandwidth (\code{+model.kernel_scale_median=true}, batch 4096). Two input representations: \code{kernel_features=event} (per token $\log(1+p_T)$, $\eta$, $\cos\phi$, $\sin\phi$, flags, standardised; \code{ayo_kern40*}) and, on request, the unmodified $p_T$ and $E$ of the muon and all jets (\code{kernel_features=ptE}; \code{ayo_kernpe40*}). Both barely move away from the prior: judge AUC (no tracks) 0.609--0.614 vs.\ prior 0.617 (AutoDiff 0.583), reco AUC 0.540--0.553, $\nu\approx1$ for almost all events (ESS 1.00), $N_b$ \chisq\ 410--506; fill\_diag changes little.
+\begin{pitfall}
+This is most likely an optimisation artefact, not a property of the kernel method. The kernel loss is a \emph{squared} norm, $\frac{1}{B(B-1)}\sum_{ij} g_i K_{ij} g_j$ with $g_i = w_i\,(1-\nu_i/R_i)$, so it scales with the square of the Monte-Carlo event weights $w_i$ ($\langle w\rangle\approx e^{-2.8}$ after the sampling compensation). Its value is $\sim10^{-6}$ and the per-parameter gradients are of the order of Adam's $\epsilon=10^{-8}$, so the effective step size is strongly suppressed and $\nu$ hardly leaves its initial value 1. (A 1-epoch smoke test with 200k events, i.e.\ larger compensation weights, had a loss of 0.3 and did learn.) AutoDiff is not affected: its loss is linear in $w$ ($\sim10^{-2}$). Fix before any conclusion: normalise $w_i$ by the batch mean inside the kernel loss (same minimum) and rerun the four \code{fill_diag} variants.
+\end{pitfall}
+\begin{figure}[H]\centering
+\includegraphics[width=0.75\textwidth]{weights40_kernpe_dist.png}
+\caption{Kernel unfolders with unmodified $p_T$, $E$ inputs: $\nu$ stays at 1 except for a small tail (\code{weights40_kernpe}).}
+\end{figure}
+
+\subsection{(iii) Larger step-1 classifier}
+\code{ayo_large40}: SALT with embedding 128, 6 blocks, 8 heads (2.17M instead of 0.26M parameters). Best validation loss 0.10742 vs.\ 0.10757 (overfits after epoch 6); unfolded with the standard AutoDiff unfolder: reco AUC 0.504, judge AUC 0.578 vs.\ 0.583, \chisq\ $N_\text{jets}$ 80 vs.\ 63, $N_b$ 43 vs.\ 61, $\mu\,p_T$ 16 vs.\ 15 --- within the repeat scatter. Step-1 expressivity is not the bottleneck.
+
+\begin{lessons}
+\begin{itemize}
+\item None of the three suggestions removes the over-correction; batch size and classifier size shift it between observables. This supports the generator-dependent response (Section~\ref{sec:universality}) as the cause rather than the AutoDiff loss.
+\item The kernel test was open here because of the loss scale; resolved in Section~\ref{sec:kernelpc} (kernels do not remove the over-correction).
+\end{itemize}
+\end{lessons}
+
+\section{Events with extreme classifier weights}\label{sec:extreme}
+\code{extreme_weights.py} (scores from the \code{predictions_cache.npz} of a summary, CPU only; \code{runs/heldout_eval/extreme_weights/trk40_notracks}): tails of the 0.1\,\% Pythia events with the smallest and largest $R_\theta(x)$, calibration per $\log R$ bin ($\sum w_\text{data}/\sum w_\text{sim}$ vs.\ predicted $\langle R\rangle$), tail composition, kinematics, response and event dumps. For \code{trk40_notracks_rep1_cls} (Pythia $t\bar t$+$tW$ vs.\ Herwig $t\bar t$):
+\begin{itemize}
+\item $R$ never approaches 0 or $\infty$: $R\in[0.018,4.9]$, $10^{-4}$ of the events have $R>3$, none $R>5$; the reweighting costs 4\,\% of the effective sample size.
+\item $R\to0$: 69\,\% of the low tail is $tW$ (5\,\% overall); very hard events ($\mu\,p_T$ 200--700\,GeV, jets 300--1200\,GeV, two $b$-jets), the judge is also extreme ($\log R(z)\approx-3$ to $-5$) --- physical: the pseudo-data have no $tW$ (Section~\ref{sec:tw}).
+\item $R\to\infty$: Pythia $t\bar t$ with 9--12 jets, often one jet at $|\eta|\approx3$--4.4, soft muon (40--60\,GeV); the judge mostly also $>1$ --- more extra and forward radiation in Herwig.
+\item Calibration within 1--2\,\% in the bulk; in the outermost bins the classifier is slightly overconfident (empirical/predicted 0.90 at the high, 1.2--1.4 at the low end). The tails are too small to explain the bulk \chisq.
+\end{itemize}
+With $t\bar t$ only and $|\eta|<2.5$ (\code{extreme_weights/tteta40_notracks}) the range shrinks to $R\in[0.32,3.0]$.
+
+\section{Overfitting checks: training vs.\ test events}\label{sec:overfit}
+\code{score_trainset.py} (classifiers) and \code{unfold_trainset.py} (unfolders) rebuild the training split of a run (reader config of the run, \code{random_split} with the fixed seed 1729: 60/5/35\,\% of the 4M+4M events) from the saved \code{predictions_\{train,test\}.npz} (alignment checked by re-predicting 2000 events: differences $\lesssim10^{-2}$ from TF32 vs.\ FP32) and draw the score pages for the training and the test split. All runs: $t\bar t$ only, 40\,GeV (\code{summary_oct26/tt40/trainset*}).
+\begin{center}\small
+\begin{tabular}{llccc}
+\toprule
+ & AUC Herwig vs.\ & train & test & held-out \\
+\midrule
+step 1, $R_\theta(x)$ (\code{tt40_notracks_cls}) & Pythia & 0.563 & 0.556 & 0.557 \\
+ & Pythia $\times R_\theta(x)$ & 0.503 & 0.496 & --- \\
+particle level, $R_\phi(z)$ (\code{oracle_z_40_nt_tt}) & Pythia & \textbf{0.622} & 0.607 & 0.608 \\
+ & Pythia $\times R_\phi(z)$ & 0.505 & \textbf{0.488} & 0.488 \\
+unfolder, $\nu(z)$ (\code{tt40_notracks_unf}) & Pythia & 0.549 & 0.548 & --- \\
+ & Pythia $\times\,\nu(z)$ & \textbf{0.463} & \textbf{0.462} & 0.462 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}
+\item \textbf{$R_\phi(z)$ overfits:} it separates its training events better (0.622 vs.\ 0.607); on the training split Pythia $\times R_\phi$ under-corrects, on the test split it over-corrects (10--40\,\% above Herwig at $R_\phi>3$, 10--20\,\% below at $R_\phi<0.5$). $R_\phi$ spans 0.05--20 (step 1: 0.3--4). As direct particle-level reweighting it is as good as or better than the unfolding in shape ($\mu\,p_T$ 0.8, $b_1\,p_T$ 1.6, MET 1.0), but its yield is 1\,\% high (absolute \chisq\ 4--6).
+\item \textbf{Step 1 overfits only mildly} (same pattern, half the size).
+\item \textbf{The unfolder does not overfit:} $\nu$ over-corrects identically on its own training events and on new events (Fig.~\ref{fig:nu_overfit}); the particle-level \chisq\ are the same on both splits after the 1.7$\times$ larger statistics of the training split ($\mu\,p_T$ 3.2 vs.\ 2.1, $j_1\,p_T$ 3.0 vs.\ 0.9, MET 4.8 vs.\ 3.8; prior 45 vs.\ 26).
+\end{itemize}
+\begin{figure}[H]\centering
+\includegraphics[width=0.45\textwidth]{tt40_nu_train_full.png}\hfill
+\includegraphics[width=0.45\textwidth]{tt40_nu_test_full.png}
+\caption{$\nu(z)$ of the $t\bar t$-only unfolder on its training split (left) and test split (right): the same over-correction (25--50\,\% below Herwig at $\nu<0.5$, $\approx15$\,\% above at $\nu>1.2$).}
+\label{fig:nu_overfit}
+\end{figure}
+\begin{figure}[H]\centering
+\includegraphics[width=0.45\textwidth]{tt40_phi_train_full.png}\hfill
+\includegraphics[width=0.45\textwidth]{tt40_phi_test_full.png}
+\caption{Particle-level classifier $R_\phi(z)$ on its training split (left) and test split (right): opposite residual slopes --- overfitting.}
+\end{figure}
+\textbf{Interpretation.} The step-1 classifier is calibrated on its own events, and Pythia $\times\,\nu$ reproduces $R_\theta(x)$ at reco level (AUC 0.507 on the $R_\theta$ axis); the same $\nu$ over-shoots at particle level on every event set. The over-correction is therefore created in step 2 and is not statistical: the AutoDiff loss constrains only the reco-level projection of $\nu$, and in directions the detector smears out $\nu$ is unconstrained and can become extreme without changing the loss --- the instability of an unregularised unfolding. This is consistent with regularisation being the most effective handle so far (\code{condvar}, \code{penalty} 0.05).
+
+\begin{lessons}
+\begin{itemize}
+\item The over-correction of $\nu$ is not overfitting; regularise $\nu$ (spread at fixed reco information) rather than fighting overfitting.
+\item Compare train and test split of the same run before calling a deviation overfitting; the held-out set and the test split agree.
+\end{itemize}
+\end{lessons}
+
+\section{Training of step 2: optimiser, schedule, warm start and network size}\label{sec:s2train}
+Setup: $t\bar t$ vs.\ $t\bar t$, 40\,GeV, no tracks (\code{tt40}), fixed step-1 classifier \code{tt40_notracks_cls}, AutoDiff, batch 1024, single runs (\code{s2tt40_*}; summary \code{summary_oct26/step2_tt40}). Mean \chisq/N on absolute yields over the judged observables ($p_T$s, $\eta$, MET).
+\begin{table}[H]\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccccccc}
+\toprule
+& baseline & RMSprop & OneCycle & warm start & LR warm-up & small & tiny & large \\
+& (2 runs) & & LR & (OmniFold it 1) & 47k steps & $32\times2$ & $16\times1$ & $128\times6$ \\
+\midrule
+$\log\nu$ AUC (target 0.5) & 0.463 & 0.461 & 0.461 & 0.465 & 0.462 & 0.463 & 0.461 & 0.462 \\
+judge AUC no tracks (prior 0.608) & 0.576 & 0.579 & 0.575 & 0.577 & 0.575 & 0.575 & 0.576 & 0.576 \\
+mean \chisq\ reco & 3.1 & 3.2 & 4.2 & 3.3 & 3.1 & 3.3 & 3.8 & 3.2 \\
+mean \chisq\ particle level & 3.0 & 2.5 & 3.4 & 2.9 & 3.1 & 3.2 & 3.6 & 3.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+All variants converge to the same $\nu$ (Pythia $\times\,R_\phi$ reg.\ for comparison: \chisq\ 1.6 at both levels). The tiny network over-corrects just as much, so the model is not ``too big''. Step 2 finds the minimum of its loss reliably; the minimum itself is over-corrected.
+
+OmniFold with the same setup (10 iterations, \code{omnifold_tt40}): the reco closure is best at iteration 3 (mean \chisq\ 1.3), the $\log\nu$ AUC drifts from 0.508 (it.\ 1) to 0.473 (it.\ 10), and the particle level is worse than AUSSIE and degrades with the iterations (mean \chisq\ 5.1 $\to$ 6.5, driven by the jet $p_T$s: $j_2$ 10 $\to$ 13, $j_3$ 7.6 $\to$ 14) while the judge AUC improves (0.594 $\to$ 0.573). Open: why the judge and the jet $p_T$ \chisq\ disagree; this evaluation used the old (overfitting) $R_\phi$.
+
+\section{Gaussian kernels on point clouds}\label{sec:kernelpc}
+Setup as in Section~\ref{sec:s2train}, \code{KernelUnfolder}, batch 16384 ($\approx8$k sim events per kernel matrix), weights normalised to the batch mean, \code{kernel_normalise=true} (loss divided by the mean off-diagonal kernel value, same minimum), bandwidth $s\times$ median pairwise distance, LR warm-up 300 steps, single runs (\code{k40_*}; summary \code{summary_oct26/kernel_tt40}). Three ways to turn the event (point cloud) into a kernel input:
+\begin{itemize}
+\item \code{kernel_features=event}: per token $\log(1+p_T)$, $\eta$, $\cos\phi$, $\sin\phi$, flags; slots in $p_T$ order, flattened and standardised (168 dimensions).
+\item \code{latent} (new): pooled event embedding of the step-1 SALT classifier (input of its output head, 64 dimensions), i.e.\ a metric learned along the reco-level differences of the generators.
+\item \code{swd} (new): sliced 2-Wasserstein distance between the events as point clouds (32 random projections $\times$ 16 quantiles, uniform weights over the present tokens); permutation invariant, independent of the padding, positive-definite kernel; the cheap version of an EMD kernel.
+\end{itemize}
+Neighbours per event inside the kernel (sum of the kernel row, 8k events): 0.1$\times$median $\approx0$ (no signal), 0.3$\times$: 100--260, 0.5$\times$: $\approx1500$, 1$\times$: $\approx5000$ (the whole batch). In these 64--512 dimensions the nearest neighbour is already at 0.3--0.5 of the median distance. Scan: $s=0.3, 0.5, 1$.
+\begin{table}[H]\centering\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{l c ccc ccc ccc c c}
+\toprule
+& AutoDiff & \multicolumn{3}{c}{tokens flat} & \multicolumn{3}{c}{step-1 embedding} & \multicolumn{3}{c}{sliced Wasserstein} & prior & $R_\phi$ reg \\
+$s$ & & 0.3 & 0.5 & 1 & 0.3 & 0.5 & 1 & 0.3 & 0.5 & 1 & & \\
+\midrule
+AUC on $R_\theta$ axis (step 1: 0.496) & 0.507 & 0.546 & 0.546 & 0.548 & 0.505 & 0.502 & 0.502 & 0.546 & 0.548 & 0.550 & 0.557 & 0.531 \\
+$\log\nu$ AUC (target 0.5) & 0.463 & 0.480 & 0.475 & 0.488 & 0.352 & 0.337 & 0.315 & 0.482 & 0.486 & 0.488 & -- & -- \\
+judge AUC no tracks & 0.576 & 0.601 & 0.601 & 0.604 & 0.573 & 0.570 & 0.598 & 0.601 & 0.603 & 0.605 & 0.608 & -- \\
+judge AUC kinematics & 0.534 & 0.565 & 0.566 & 0.568 & 0.520 & 0.532 & 0.561 & 0.564 & 0.566 & 0.569 & 0.573 & -- \\
+yield sim/data & 0.996 & 0.962 & 0.962 & 0.958 & 0.983 & 0.987 & 0.989 & 0.958 & 0.957 & 0.954 & 1.024 & 1.003 \\
+mean \chisq\ reco & 3.1 & 65 & 65 & 78 & 32 & 36 & 135 & 78 & 82 & 95 & 28.5 & 1.6 \\
+mean \chisq\ particle level & 3.0 & 61 & 60 & 74 & 32 & 45 & 153 & 73 & 77 & 88 & 32.9 & 1.6 \\
+\midrule
+(diagnostic) shape \chisq\ particle level & 2.8 & 3.1 & 5.2 & 5.2 & 24 & 43 & 162 & 2.6 & 4.0 & 7.6 & 12.4 & 1.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+None of the kernels solves the problem; they fail in two opposite ways.
+\begin{itemize}
+\item \textbf{Generic metrics (tokens, sliced Wasserstein): under-correction and a normalisation offset.} Pythia $\times\,\nu$ does not reproduce the step-1 classifier (AUC 0.546--0.550 on the $R_\theta$ axis, prior 0.557, required 0.496) and the judge AUC stays at the prior: the direction in which Herwig and Pythia differ is not resolved by a generic distance, so the reco condition is only tested on smooth functions. The yield is 4\,\% low at every bandwidth (also in the earlier $p_T$/$E$ kernel, \code{ayo_kernwn40}: 0.952--0.956), which dominates the absolute \chisq\ (60--90); the 1D shapes alone are AutoDiff-like (sliced Wasserstein 0.3: 2.6). Cause (confirmed by the loss test below): the \code{mlc} residual $1-\nu/R$; where $\nu$ cannot follow $R$ within the kernel, the minimiser for a locally constant $\nu$ is $\nu=\langle R^{-1}\rangle/\langle R^{-2}\rangle\le$ harmonic mean $\le\langle R\rangle$, i.e.\ biased low, more so for wider kernels (as observed). \code{loss=mse} ($\nu-R$) has an unbiased local mean.
+\item \textbf{Learned metric (step-1 embedding): reco closure, but much stronger over-correction than AutoDiff.} The reco condition is fulfilled (0.502--0.505), but $\log\nu$ AUC 0.31--0.35 (AutoDiff 0.463): $\nu$ splits the events into a suppressed bulk and a strongly enhanced tail ($\nu\approx2$--3, Figure~\ref{fig:kernel}). Particle-level \chisq\ 30--150.
+\end{itemize}
+\textbf{Loss test} (\code{model.loss=bce/mse}, single runs \code{k40_*_bce/_mse}; \code{summary_oct26/loss_kernel_interim}):
+\begin{table}[H]\centering\footnotesize
+\begin{tabular}{lccc|ccc}
+\toprule
+& \multicolumn{3}{c|}{sliced Wasserstein, $s=0.3$} & \multicolumn{3}{c}{step-1 embedding, $s=0.5$} \\
+& mlc & bce & mse & mlc & bce & mse \\
+\midrule
+yield sim/data & 0.958 & 0.940 & \textbf{0.995} & 0.987 & 0.981 & 0.995 \\
+AUC on $R_\theta$ axis (step 1: 0.496) & 0.546 & 0.547 & 0.545 & 0.502 & 0.504 & 0.500 \\
+$\log\nu$ AUC & 0.482 & 0.481 & 0.479 & 0.337 & 0.339 & 0.365 \\
+judge AUC no tracks (prior 0.608) & 0.601 & 0.602 & 0.601 & 0.570 & 0.587 & 0.563 \\
+mean \chisq\ reco (AutoDiff 3.1) & 78 & 156 & \textbf{2.3} & 36 & 86 & 31 \\
+mean \chisq\ particle level (AutoDiff 3.0) & 73 & 146 & 4.3 & 45 & 96 & 38 \\
+\bottomrule
+\end{tabular}
+\end{table}
+The residual $\nu-R$ (\code{mse}) removes the yield bias, $(1-\nu/R)/(1+R)$ (\code{bce}) increases it --- as expected from the local minimiser. With \code{mse} the sliced-Wasserstein kernel reproduces the 1D reco distributions better than AutoDiff (mean \chisq\ 2.3), but not the step-1 classifier (0.545) and hardly the multivariate particle level (judge AUC at the prior; jet $p_T$ \chisq\ 5--8): it corrects the smooth marginals, not the correlations. The embedding kernel over-corrects with every loss.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.32\textwidth]{kern_tt40_j2_pt.png}\hfill
+\includegraphics[width=0.32\textwidth]{kern_tt40_nu_latent.png}\hfill
+\includegraphics[width=0.32\textwidth]{kern_tt40_nu_swd.png}
+\caption{Left: subleading-jet $p_T$ at particle level --- the generic kernels are shifted by a flat $\approx4$\,\% (yield), the embedding kernels are distorted. Middle: $\nu(z)$ on the Herwig $\log\nu$ axis for the embedding kernel ($s=0.5$): strong over-correction. Right: the same for the sliced-Wasserstein kernel ($s=0.3$).}\label{fig:kernel}
+\end{figure}
+\begin{lessons}
+\begin{itemize}
+\item The kernel only decides \emph{which reco-level functions} the condition $E_P[\nu|x]=R(x)$ is tested against; it does not constrain the null space of $\nu$. A metric that does not resolve the generator difference under-tests (under-correction, no reco closure); a metric that resolves it (the step-1 embedding) tests sharply along that direction and leaves the orthogonal directions free --- like AutoDiff, but worse. So the kernel is not a substitute for regularising $\nu$.
+\item The bandwidth is not a usable regularisation knob: below $\approx0.3\times$ median the kernel is empty (distances concentrate in high dimensions), and between 0.3 and 1 the results change little compared with the gap to the target.
+\item Kernel + \code{mlc} residual gives a $\approx4$\,\% normalisation bias when $\nu$ cannot follow $R$ locally (\code{bce} 6\,\%); \code{loss=mse} removes it. Check the yield before reading absolute \chisq.
+\item Judge AUCs can mislead: the embedding kernel ($s=0.3$) has a better judge AUC than AutoDiff (0.573 vs.\ 0.576, kinematics 0.520 vs.\ 0.534) with ten times larger \chisq. Always read the AUCs together with the $\nu$ distribution, the yield and the \chisq.
+\item Technical: with weights normalised to the batch mean and \code{kernel_normalise} the kernel unfolders train properly and fast (15--30 epochs, 7--20\,min); the earlier ``$\nu$ stays at 1'' (Section~\ref{sec:ayo}) was the loss scale.
+\item Together with Section~\ref{sec:s2train}: neither the training of step 2 nor the way the reco condition is tested (tangent kernel, Gaussian kernels, learned metric) removes the over-correction. It is the unconstrained part of the step-2 equation, and only an explicit choice for it (regularisation of $\nu$, e.g.\ \code{condvar_penalty}, \code{logw_penalty}; scan running as \code{r40_*}) or a prior uncertainty can address it.
+\end{itemize}
+\end{lessons}
+
+\section{Regularisation and loss of step 2 on \texorpdfstring{$t\bar t$}{ttbar} vs.\ \texorpdfstring{$t\bar t$}{ttbar}}\label{sec:regtt}
+Setup as in Section~\ref{sec:s2train} (AutoDiff, batch 1024, single runs \code{r40_*}, \code{l40_*}; summaries \code{summary_oct26/reg_tt40}, \code{loss_tt40}). First attempt killed at epoch 12--16 by a \code{/u} outage (Section on technical notes), rerun.
+\begin{table}[H]\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccccccc|cc|c}
+\toprule
+& baseline & \multicolumn{3}{c}{\code{logw_penalty}} & \multicolumn{3}{c|}{\code{condvar_penalty}} & \multicolumn{2}{c|}{loss} & $R_\phi$ reg \\
+& (mlc) & 0.01 & 0.03 & 0.1 & 0.05 & 0.2 & 0.5 & bce & mse & \\
+\midrule
+AUC on $R_\theta$ axis (step 1: 0.496) & 0.507 & 0.509 & 0.513 & 0.523 & 0.513 & 0.524 & 0.537 & 0.508 & 0.505 & 0.531 \\
+$\log\nu$ AUC (target 0.5) & 0.463 & 0.468 & 0.475 & 0.489 & 0.474 & 0.493 & 0.512 & 0.464 & 0.456 & -- \\
+judge AUC no tracks (prior 0.608) & 0.576 & 0.578 & 0.581 & 0.588 & 0.582 & 0.588 & 0.596 & 0.576 & 0.574 & -- \\
+mean \chisq\ reco & 3.1 & 2.6 & 2.3 & 2.1 & 2.5 & 2.1 & 3.1 & 5.4 & 5.4 & 1.6 \\
+mean \chisq\ particle level & 3.0 & 2.6 & 2.6 & 3.7 & 2.7 & 4.2 & 7.2 & 5.1 & 5.6 & 1.6 \\
+\quad jet $p_T$ ($j_1$/$j_2$/$j_3$) & 2.3/1.7/1.1 & 1.8/2.0/1.3 & 1.8/2.3/1.6 & 3.7/4.4/3.8 & 1.7/2.3/2.1 & 4.8/6.1/5.6 & 13/15/12 & 4.3/3.8/3.0 & 4.6/4.1/4.4 & 1.7/2.0/1.0 \\
+\quad $\mu\,p_T$ / MET & 2.5/3.8 & 2.5/5.1 & 2.1/5.7 & 0.7/7.7 & 2.8/5.3 & 0.9/6.4 & 1.4/8.7 & 5.4/6.9 & 3.6/3.9 & 1.3/0.9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{itemize}
+\item Both penalties move $\nu$ monotonically towards the prior: the $\log\nu$ AUC reaches 0.49 (\code{logw} 0.1, \code{condvar} 0.2) and overshoots at \code{condvar} 0.5 (0.512). At the same time the reco compatibility degrades (0.507 $\to$ 0.52--0.54) and the judge AUC rises towards the prior (0.576 $\to$ 0.588--0.596).
+\item Mild penalties (\code{logw} 0.01--0.03, \code{condvar} 0.05) improve the mean \chisq\ slightly at both levels (particle level 3.0 $\to$ 2.6, reco 3.1 $\to$ 2.3--2.6; single runs, within the typical training noise). Stronger penalties keep improving the reco level and $\mu\,p_T$, $\eta$, but the particle-level jet $p_T$s and MET get worse: the penalty removes the wrong correction together with part of the right one.
+\item The loss: \code{bce} and \code{mse} are clearly worse than \code{mlc} at both levels (particle level 5.1/5.6) with the same $\nu$ AUC; \code{mlc} stays the default.
+\item No setting comes close to Pythia $\times\,R_\phi$ (\chisq\ 1.6 at both levels), although that weight satisfies the reco condition approximately: a better solution exists, but the penalties (towards $\nu=1$, or towards smoothness at fixed $R_\theta$) do not select it.
+\end{itemize}
+\begin{lessons}
+\begin{itemize}
+\item Regularisation is the only handle that changes the over-correction at all, but it is a trade-off, not a fix: $\log\nu$ AUC 0.5 is reached only together with under-correction of the jet $p_T$s. ``$\nu$ AUC = 0.5'' is necessary, not sufficient.
+\item Usable working point: weak penalty (\code{logw_penalty} 0.01--0.03 or \code{condvar_penalty} 0.05), modest gain; confirm with repeats before adopting.
+\item The remaining difference to $R_\phi$ is information the reco level does not provide (Section~\ref{sec:overfit}: $R_\phi$ only gets halfway on the $R_\theta$ axis). It has to be covered by a prior/modelling uncertainty, not by tuning step 2.
+\end{itemize}
+\end{lessons}
+
+\subsection{Further regularisers: Tikhonov to $\nu_0$, maximum entropy, Sobolev, input noise, early stopping, second prior}\label{sec:reg2}
+Motivation: the penalties above pull towards $\nu=1$ or towards smoothness at fixed $R_\theta$; they do not select the better solution $R_\phi$. Five further ideas, all on the same setup (single runs, summaries \code{summary_oct26/path_tt40} and \code{reg2_tt40}):
+\begin{itemize}
+\item \textbf{Tikhonov to $\nu_0$} (\code{ref_path}): penalty $\lambda\langle(\log\nu-\log\nu_0)^2\rangle$ towards OmniFold iteration~1 (the reco ratio pulled to particle level through the Pythia response, a ``smooth'' first guess), centred so that only the shape is penalised.
+\item \textbf{Maximum entropy} (\code{kl_penalty}): $\lambda\langle\tilde\nu\log\tilde\nu-\tilde\nu+1\rangle$ with $\tilde\nu=\nu/\langle\nu\rangle$ (KL to the prior, shape only).
+\item \textbf{Sobolev} (\code{grad_penalty}, \code{sobolev_delta}=0.05): stochastic finite difference, $\lambda\langle(\log\nu(z')-\log\nu(z))^2\rangle/\delta^2$ with token momenta scaled by $e^{\delta\epsilon}$ (autograd fails: the SALT mass is not differentiable for massless tokens).
+\item \textbf{Input noise} (\code{input_noise}=0.1): token four-momenta multiplied by $1+0.1\,\epsilon$ during training.
+\item \textbf{Regularisation path}: warm start from $\nu_0$, every epoch saved, early stopping as regulariser.
+\item \textbf{Second prior}: step 1 and step 2 retrained with Pythia tilted in jet $p_T$ (flattening table to the power 0.3, factors 0.74--5.5, ESS 0.91); ``prior average'' = both AutoDiff results as two ``repeats'', i.e.\ the error includes the spread between the priors.
+\end{itemize}
+\begin{table}[H]\centering\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lcccccccccc|cc|c}
+\toprule
+& base- & OF it 1 & \code{logw} & \multicolumn{3}{c}{Tikhonov to $\nu_0$} & Sobolev & noise & \multicolumn{2}{c|}{max.\ entropy} & prior B & prior & $R_\phi$ \\
+& line & ($\nu_0$) & 0.03 & 0.03 & 0.1 & 0.3 & 0.03 & 10\,\% & 0.06 & 0.2 & alone & average & reg \\
+\midrule
+AUC on $R_\theta$ axis (0.496) & 0.507 & 0.533 & 0.513 & 0.510 & 0.515 & 0.521 & 0.511 & 0.506 & 0.513 & 0.523 & (0.565) & (0.565) & 0.531 \\
+$\log\nu$ AUC (target 0.5) & 0.463 & 0.508 & 0.475 & 0.470 & 0.479 & 0.490 & 0.452 & 0.461 & 0.475 & 0.489 & 0.464 & 0.464 & -- \\
+judge AUC no tracks (0.608) & 0.576 & 0.594 & 0.581 & 0.579 & 0.583 & 0.587 & 0.584 & 0.576 & 0.581 & 0.588 & 0.578 & 0.577 & -- \\
+yield sim/data & 0.996 & 0.994 & 0.998 & 0.997 & 0.998 & 0.999 & 0.996 & 0.991 & 0.997 & 1.000 & 1.003 & 1.000 & 1.003 \\
+mean \chisq\ reco & 3.1 & 2.5 & 2.3 & 2.7 & 2.3 & 1.8 & 4.5 & 5.6 & 2.4 & 1.9 & 7.3 & 1.3$^*$ & 1.6 \\
+mean \chisq\ particle level & 3.0 & 5.1 & 2.6 & 2.5 & 2.8 & 3.5 & 4.6 & 5.5 & 2.3 & 3.1 & 9.6 & 1.6$^*$ & 1.6 \\
+\quad jet $p_T$ ($j_1$/$j_2$/$j_3$) & 2.3/1.7/1.1 & 7.4/10/7.6 & 1.8/2.3/1.6 & 1.6/1.9/1.5 & 1.9/2.8/2.5 & 3.4/5.1/4.8 & 2.5/5.4/4.1 & 4.8/4.6/4.1 & 1.7/2.0/1.4 & 3.2/3.9/3.2 & 25/21/12 & 0.8/0.8/0.5 & 1.7/2.0/1.0 \\
+\quad $\mu\,p_T$ / MET & 2.5/3.8 & 2.2/5.5 & 2.1/5.7 & 2.7/4.7 & 2.3/5.0 & 1.6/4.9 & 1.4/6.7 & 5.5/6.8 & 2.3/4.0 & 0.7/5.9 & 4.3/5.1 & 2.1/2.3 & 1.3/0.9 \\
+\bottomrule
+\end{tabular}\\[2pt]
+{\footnotesize $^*$ error includes the spread between the two priors (a prior uncertainty), not comparable with the other columns. The $R_\theta$-axis AUC of prior B uses its own step-1 classifier.}
+\end{table}
+Regularisation path (warm start from $\nu_0$, epochs 1--15): after \emph{one} epoch the $\log\nu$ AUC drops from 0.508 to 0.465 and the judge AUC from 0.594 to 0.577; epochs 2--15 only fluctuate (AUC 0.463--0.465, mean \chisq\ reco 2.8--4.1, particle level 2.9--3.9).
+\begin{itemize}
+\item \textbf{Early stopping is no regulariser here:} the over-correction is the location of the minimum, which step 2 reaches within the first epoch; there is no intermediate point on the path.
+\item \textbf{Tikhonov to $\nu_0$ and maximum entropy} behave like \code{logw}: the weak settings (0.03 resp.\ 0.06) give particle level 2.3--2.5 and reco 2.4--2.7 (best single numbers so far, within training noise of \code{logw} 0.03); the strong settings reach $\log\nu$ AUC 0.49 and reco 1.8--1.9, but the particle-level jet $p_T$s degrade (3--5). Pulling towards $\nu_0$ does not help more than pulling towards 1: $\nu_0$ itself is far off at particle level (5.1).
+\item \textbf{Sobolev and input noise make it worse} (4.5--5.6), and Sobolev even increases the over-correction (AUC 0.452): smoothness in the momenta is not the missing constraint --- the wrong correction is itself smooth.
+\item \textbf{Second prior:} prior B alone keeps a large memory of its tilt (particle-level jet $p_T$ \chisq\ 12--25). The result therefore depends strongly on the prior, so the prior dependence is a real and \emph{large} uncertainty. With the two-prior spread as error, the average covers Herwig everywhere (\chisq\ 1.3/1.6), at the price of much larger error bars.
+\end{itemize}
+\begin{lessons}
+\begin{itemize}
+\item None of the nine regularisers selects the better solution; all of them are the same trade-off between over-correction (jet $p_T$ ok, $\nu$ AUC 0.46) and under-correction (AUC 0.49, jet $p_T$ worse). The best working point is a weak shape penalty (\code{kl_penalty} 0.06, Tikhonov 0.03 or \code{logw} 0.03): particle level $\approx$2.3--2.6 instead of 3.0, to be confirmed with repeats and other pseudo-data before adoption.
+\item Early stopping, Sobolev smoothness and input noise are excluded.
+\item The prior dependence is large and has to be part of the uncertainty: a prior variation (e.g.\ jet-$p_T$ tilt) as systematic covers the remaining non-closure; how large a tilt is justified must be decided on physics grounds, not by the closure.
+\end{itemize}
+\end{lessons}
+
+\section{Closure tests with a known truth: method vs.\ modelling uncertainty}\label{sec:closure}
+\textbf{Setup} (2026-11-11; runs \code{cl_*}, summaries \code{heldout_eval/closure/*}, scripts \code{make_closure_weights.py}, \code{closure_metrics.py}). The Herwig closure mixes the method with the generator differences. Here the pseudo-data are \emph{Pythia} events of the other half of the sample (split by \code{eventNumber}, \code{split_half_sim/_data}, 10\,M events each), reweighted at particle level with a known $r(z)$ (reader options \code{data_flatten_table}, \code{data_logw_table}). Response identical by construction, truth known per event: $\nu_\text{true}=r$. tt40 setup, AUSSIE without penalty.
+\begin{itemize}
+\item \code{pp}: $r=1$ (noise floor); \code{tilt015/03/06}: jet-$p_T$ tilt $f^{p}$ of the flattening table ($\mathrm{sd}\log r$ = 0.12/0.25/0.49); \code{rphi}: $r=R_\phi(z)$ (Herwig-like, $\mathrm{sd}\log r$ = 0.39); \code{rphip}: as \code{rphi}, step 1 on paired events (the same events with and without $r$: no pseudo-data fluctuation).
+\item Response tests: \code{hwrphi}: Herwig as simulation, the same pseudo-data as \code{rphi}; \code{hwpy}: Herwig as simulation, Pythia as pseudo-data (mirror of the nominal closure).
+\end{itemize}
+Metrics on the held-out sim events, $\nu$ vs.\ the exact $r$ on the \emph{same} events: closure fraction $f=\sum(U-P)(T-P)/s^2\,/\sum(T-P)^2/s^2$ per observable ($U,T,P$: unfolded, truth, prior per bin; 1 exact, $>1$ over-correction), calibration slope of $\log r$ on $\log\nu$ (1 for $\nu=E[r|\ldots]$, $<1$: $\nu$ spreads too far), correlation. (The ``same-event'' \chisq\ of the script ignores the training uncertainty and is not used.)
+\begin{table}[H]\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccc|cc|cc|c}
+\toprule
+& \code{pp} & tilt 0.15 & tilt 0.3 & tilt 0.6 & \code{rphi} & \code{rphip} & \code{hwrphi} & \code{hwpy} & nominal \\
+sim $\to$ pseudo-data & P$\to$P & \multicolumn{3}{c|}{P$\to$P$\times f^p$} & \multicolumn{2}{c|}{P$\to$P$\times R_\phi$} & H$\to$P$\times R_\phi$ & H$\to$P & P$\to$H \\
+\midrule
+closure fraction $\langle f\rangle$ & -- & 0.97 & 0.98 & 1.00 & 1.03 & 0.94 & -- & -- & 1.22$^\dagger$ \\
+calibration slope & -- & 0.98 & 1.00 & 0.99 & 0.90 & 0.92 & -- & -- & 0.43$^\dagger$ \\
+$\log\nu$ AUC (target 0.5) & 0.498 & 0.499 & 0.499 & 0.498 & 0.503 & 0.505 & \textbf{0.438} & \textbf{0.459} & \textbf{0.462} \\
+mean \chisq\ reco (prior) & 0.9 (0.9) & 1.1 (116) & 1.2 (439) & 2.0 (1533) & 2.3 (17) & 2.1 (17) & 1.5 (1.5) & 2.2 (29) & 3.1 (28) \\
+mean \chisq\ particle (prior) & 0.8 (0.8) & 1.4 (122) & 2.0 (462) & 4.4 (1623) & 3.2 (17) & 3.2 (17) & \textbf{3.1 (1.6)} & 5.0 (33) & 3.0 (33) \\
+\bottomrule
+\end{tabular}\\[2pt]
+{\footnotesize $^\dagger$ against $R_\phi$ as reference (only an estimate of Herwig/Pythia, different response).}
+\end{table}
+\begin{itemize}
+\item \textbf{No intrinsic bias:} Pythia vs.\ Pythia gives $\nu=1$ to 0.6\,\% per event, \chisq\ 0.8--0.9.
+\item \textbf{With an identical response, AUSSIE closes:} for the tilts $f=0.97$--1.00 and calibration slope 0.98--1.00 even for a large difference ($\mathrm{sd}\log r$ = 0.49, prior \chisq\ $>1500$); the residual \chisq\ grows with the size of the correction (1.4 $\to$ 4.4) but stays at 1--3\,\% of the correction. For the Herwig-like $R_\phi$ difference: $f=1.03$, slope 0.90, $\log\nu$ AUC 0.503 --- no over-correction (a $\sim$10\,\% wider per-event spread, $f$ per observable 0.85 ($j_4$) to 1.12 ($\mu\,p_T$)). The paired step 1 changes nothing: step-1 noise is not the cause.
+\item \textbf{The over-correction comes from the response:} with Herwig as simulation and the \emph{same} pseudo-data (\code{hwrphi}), the prior is already almost right at particle level (\chisq\ 1.6), and AUSSIE \emph{moves it away} (3.1, $\log\nu$ AUC 0.438): the reco difference produced by the different detector response is turned into a spurious particle-level weight. The mirror closure (\code{hwpy}, AUC 0.459) over-corrects like the nominal one (0.462).
+\item This revises the interpretation of Sections~\ref{sec:overfit}--\ref{sec:reg2}: the over-correction in the Herwig closure is not an instability of step 2 but the generator dependence of the response (Section~\ref{sec:universality}), which no regulariser can separate from a real difference.
+\end{itemize}
+\begin{lessons}
+\begin{itemize}
+\item \textbf{Method uncertainty} (step 1 + step 2): from closure tests with known truth and identical response, $|f-1|\lesssim 3\,\%$ of the correction on average, up to 10--15\,\% for single observables; per bin $\approx|f_\text{obs}-1|\cdot|\text{unfolded}-\text{prior}|$.
+\item \textbf{Response modelling uncertainty}: unfold the same data with Pythia and with Herwig as simulation; the difference is the dominant uncertainty and is what the Herwig closure measures. With Pythia$\times R_\phi$ pseudo-data, the Herwig response alone produces a spurious correction of the size of the nominal over-correction.
+\item \textbf{Prior uncertainty}: covered by the tilt tests (the method follows the prior variation correctly) and by prior variations (Section~\ref{sec:reg2}).
+\item Regularising step 2 is the wrong handle for the Herwig over-correction; keep step 2 unregularised and assign the response modelling uncertainty.
+\end{itemize}
+\end{lessons}
+
+\subsection{Uncertainty bands from the closure runs}\label{sec:bands}
+\code{modelling_bands.py} (no retraining; \code{runs/heldout_eval/modelling_bands/tt40}, \code{bands.npz} per observable and bin): on the nominal tt40 result, $\sigma_\text{stat}=\sqrt{\sum w^2\nu^2}$; method $\sigma=|f-1|\cdot|U-P|$ with $f$ per observable from \code{cl_rphi}; response modelling $\sigma=|\delta|\,U$ with $\delta=U_\text{Herwig sim}/U_\text{Pythia sim}-1$ per bin on the same Pythia$\times R_\phi$ pseudo-data (\code{cl_hwrphi} vs.\ \code{cl_rphi}).
+\begin{itemize}
+\item Response band 0.5--1.3\,\% per bin (mean 0.9\,\%), global yield shift 0.3\,\%; the nominal non-closure is 0.66\,\% on average.
+\item \chisq/N vs.\ the Herwig truth (13 observables): prior 50, stat.\ only 3.2, + method 2.9, + response 0.86. The bands cover the non-closure except light$_2$ $p_T$ (3.4).
+\item The per-bin $\delta$ is only $\approx2\sigma$ from zero (its own statistical error $\approx0.5\,\%$): about half of the band is statistical noise of the two closure samples; repeats or a smoothed $\delta$ would sharpen it. Single runs throughout.
+\end{itemize}
+
+\subsection{Conditional response test: which particle-level information explains the response difference?}\label{sec:condresp}
+Classifiers Herwig vs.\ Pythia$\times R_\phi(z)$ (\code{conditional_response_eval.py}, runs \code{cr_*}, tt40 selection, sim weights from \code{rphi_reg_tt40.npz}, reader option \code{joint_levels}: reco and particle-level tokens in one set, level flag per token). $R_\phi$ equalises the particle level $z$; what a classifier still finds is either a residual of $R_\phi$ (input $z$), or a response difference (reco information $x$ beyond $z$). $h$ = 64 particle-level charged particles. Held-out events, $D = (\ln 2 - \text{balanced BCE})\times10^3$:
+\begin{table}[H]\centering\small
+\begin{tabular}{lcc}
+\toprule
+input & AUC & $D$ [$10^{-3}$] \\
+\midrule
+$z$ (control: residual of $R_\phi$) & 0.534 & 2.1 \\
+$x$ & 0.539 & 2.3 \\
+$x,z$ & 0.562 & 6.1 \\
+$z,h$ & 0.739 & 93.2 \\
+$x,z,h$ & 0.740 & 94.6 \\
+\bottomrule
+\end{tabular}
+\caption{Response difference given $z$: $D(x,z)-D(z)=4.0$; given $(z,h)$: $D(x,z,h)-D(z,h)=1.4$. Single trainings each.}
+\end{table}
+\begin{itemize}
+\item The reco level separates Herwig from Pythia beyond $z$: the response $p(x|z)$ is generator dependent (confirms Section~\ref{sec:closure}).
+\item The charged particles separate the generators strongly (AUC 0.74: hadronisation is not equalised by $R_\phi$), and given $h$ the extra information of $x$ drops from 4.0 to 1.4: the charged-particle content explains roughly two thirds of the response difference. Caveat: difference of two large $D$ values from independent trainings, run-to-run scatter not yet measured.
+\item Consistent with the earlier track runs (particle-level tracks in the unfolder: $\nu$ AUC 0.484 instead of 0.462, Section~\ref{sec:bflav}): information about the hadronisation in $z$ reduces the over-correction.
+\end{itemize}
+
+\subsection{Flavour inputs: no \texorpdfstring{$b$}{b}-tagging and symmetric 0/1 labels}\label{sec:flavinputs}
+tt40 chains (step 1 + step 2, no tracks, single runs, \code{summary_oct26/tt40_flav}): \textbf{no $b$-tagging} (\code{tt40_nobtag}: neither reco $b$-tag nor particle-level flavour) and \textbf{symmetric hard labels} (\code{tt40_wp77b}: reco 1 if the jet passes the calibrated 77\,\% WP, PCBT bin $\geq4$, $\approx86\,\%$ $b$-efficiency here, reader option \code{reco_btag=wp77}; particle level 1 if ghost $B$ hadron, \code{truth_flavour=b}), vs.\ nominal (PCBT one-hot + $b$/$c$/light/gluon).
+\begin{table}[H]\centering\small
+\begin{tabular}{lccccc}
+\toprule
+ & nominal & no $b$-tag & WP77 0/1 + $b$ 0/1 & prior & $R_\phi$ \\
+\midrule
+AUC $\log\nu$ & 0.462 & 0.466 & 0.464 & -- & -- \\
+\chisq\ on $R_\phi$ axis (\code{score_z}) & 1270 & 1507 & 1275 & 2516 & 3.1 \\
+mean abs.\ \chisq\ reco (13 obs.) & 3.3 & 3.3 & 2.8 & -- & -- \\
+mean abs.\ \chisq\ particle (13 obs.) & 3.2 & 2.8 & 4.0 & 32.9 & 1.6 \\
+\bottomrule
+\end{tabular}
+\caption{13 observables: $p_T$, $\eta$ and MET without multiplicities and $b_2\,p_T$. The \code{score_nu}/\code{score_x} pages use the nominal run's $\nu$/$R_\theta$ as axis and favour the other runs by construction; not used.}
+\end{table}
+\begin{itemize}
+\item The over-correction is unchanged without any flavour information ($\log\nu$ AUC 0.466) and with symmetric 0/1 labels (0.464): neither the $b$-tag input nor the asymmetry between reco and particle-level flavour inputs causes it.
+\item Without $b$-tagging the unfolder recovers less of the particle-level difference ($R_\phi$ axis 1507 vs.\ 1270) and the $b$-jet observables degrade (reco $b_1\,p_T$ 9.1 vs.\ 3.9); the 0/1 labels are about as good as the full inputs.
+\item Together with Section~\ref{sec:condresp}: the generator dependence of the response sits in the hadronisation (charged particles), not in the flavour labels.
+\end{itemize}
+
+%=====================================================================
+\chapter{Conclusions: the essential lessons}\label{ch:conclusions}
+%=====================================================================
+\textbf{1. Pythia and Herwig differ in the detector response, not only at particle level.} Unfolding assumes a generator-independent response $p(x|z)$, so that only the particle-level spectrum has to be reweighted. For Pythia vs.\ Herwig this does not hold:
+\begin{itemize}
+\item The best possible particle-level weights (the judge classifiers) give reco-level weights $E_P[r_J|x]$ between 0.74 and 1.22, while the step-1 classifier asks for 0.60--1.43 (Section~\ref{sec:universality}). An exact unfolder must therefore over-correct at particle level --- the over-correction seen in all Herwig closure tests.
+\item One particle-level weight cannot make Pythia look like Herwig everywhere ($N_\text{jets}$ \chisq\ 4.5, $N_\text{light}$ 5.0), and the closure with reweighted Pythia does not fully close either (Section~\ref{sec:rwp}).
+\item The multiplicities ($N_\text{jets}$, $N_b$, $N_\text{light}$) are hit hardest, and the track information separating the generators sits in the soft (1--10\,GeV) charged particles (Section~\ref{sec:trkcut}). Both point to parton shower, hadronisation and $b$-fragmentation (jets near threshold, splitting, $b$-tagging); the individual component has not been isolated.
+\end{itemize}
+Caveat (v1.8): the numbers of this chapter come from Pythia $t\bar t$+$tW$ vs.\ Herwig $t\bar t$; with $t\bar t$ on both sides the 40\,GeV closure is much better (Section~\ref{sec:tw}), and the remaining over-correction of $\nu$ is an instability of step 2 (Section~\ref{sec:overfit}).
+Consequence: the Herwig-pseudo-data non-closure is mostly a modelling effect, not a failure of the method. It belongs in the systematic uncertainty; perfect closure on Herwig is not the right benchmark --- use a reachable reference such as reweighted Pythia.
+
+\textbf{2. Tracks: more information, but not a no-brainer.} Tracks add exactly the reco information whose response is most generator dependent; they move the non-closure between observables rather than removing it.
+\begin{itemize}
+\item 64 soft tracks: better classifier (loss 0.1075 $\to$ 0.0996), $N_\text{jets}$ \chisq\ 49 $\to$ 5, $b_2\,p_T$ 21 $\to$ 11; but extreme weights (ESS 0.93 $\to$ 0.56), $N_b$ 41 $\to$ 88, and pile-up contamination (8\,\% of the tracks).
+\item Tightened selection ($p_T>10$\,GeV): stable weights (ESS 0.89), clearly better kinematics ($\mu\,p_T$ 2.6, MET 1.9), but $N_\text{jets}$ back at 56 and $N_b$ 61.
+\item Whether tracks pay off depends on the target observables; the price is weight stability and a response that depends on the generator through the charged-particle content.
+\end{itemize}
+
+\textbf{3. Excluded causes of the over-correction:} negative weights (0.4\,\%, identical in both generators); additional $c$/light/gluon labels ($b$-only is identical); classifier capacity (large SALT, Section~\ref{sec:ayo}); ensembles, weight decay and early stopping; AutoDiff batch size (shifts the errors only); overfitting of the unfolder and (beyond a mild effect) of the step-1 classifier (Section~\ref{sec:overfit}); optimiser, learning-rate schedule and warm-up, warm start and network size of step 2 (Section~\ref{sec:s2train}); Gaussian kernels on point clouds with generic or learned metrics (Section~\ref{sec:kernelpc}). What remains is the unconstrained part of the step-2 equation; explicit regularisation of $\nu$ trades over-correction against under-correction (Section~\ref{sec:regtt}), so the rest belongs in a prior/modelling uncertainty. \textbf{Update v1.12:} closure tests with a known truth and identical response close to 1--3\,\% (Section~\ref{sec:closure}); the over-correction in the Herwig closure is caused by the generator-dependent response, not by step 2 --- it belongs in the response modelling uncertainty (unfold with Pythia and Herwig as simulation), not in a regulariser. Nine regularisers tested (Section~\ref{sec:reg2}): weak shape penalties gain a little (particle level 3.0 $\to$ 2.3--2.6); early stopping, Sobolev and input noise do not help; a second prior (jet-$p_T$ tilt) shows that the prior dependence is large and covers the non-closure as an uncertainty.
+
+\textbf{4. Practical recommendations.}
+\begin{itemize}
+\item Baseline reco inputs: kinematics + $b$-tagging (robust response); add tracks only for specific observables, then with $p_T>10$\,GeV.
+\item Treat the Pythia/Herwig difference as a response-modelling uncertainty (plus further generator variations).
+\item Judge closure against a reachable reference (reweighted Pythia), and look at the weight distribution (ESS, tails) next to the \chisq.
+\item Use the same processes in simulation and pseudo-data ($t\bar t$ vs.\ $t\bar t$, or $t\bar t$+$tW$ on both sides).
+\end{itemize}
+
+%=====================================================================
+\chapter{Technical notes}
+%=====================================================================
+\begin{itemize}
+\item \textbf{Environments:} \code{/scratch} purges files untouched for 40 days (broke the envs on 2026-10-10) $\to$ envs on \code{/ptmp/mpp/mjosef/miniforge3} (\code{aussie}: ROOT/uproot; \code{aussie-salt}: training). Use \code{conda create -p}. Data and runs stay on scratch; copy results to \code{/ptmp}.
+\item \textbf{Long jobs:} \code{nohup}/\code{setsid} jobs die at session end on gpu01 $\to$ \code{systemd-run --user} units with \code{MemoryMax}. Without linger they still die when \emph{all} sessions end (2026-11-05: a \code{/u} outage killed every session and SIGKILLed six trainings); check \code{journalctl --user} after outages. \code{systemd-run} starts in \code{\$HOME}: pass \code{--working-directory}. Since 2026-11-06 (a logout killed all units) long jobs run in a detached \code{tmux} session; on 2026-11-09 the tmux server itself crashed (coredump) and took its jobs with it --- write a status line at every job end, keep checkpoints, and do not attach to or capture from the job server unnecessarily.
+\item \textbf{Memory:} user cgroup limit 500\,GiB. Two-pass loading (light columns $\to$ selection $\to$ full columns of chosen rows, \code{ak.to_packed}); track trainings peak $\approx135$--155\,GiB at load (cap 180\,GiB, stagger 30--35\,min); held-out evaluations with two track versions need $\approx$300\,GiB.
+\item \textbf{GPU:} delete the trainer/dataloaders before evaluation (GPU OOM otherwise). Shared GPUs: other users' jobs slowed runs by $\approx10\times$; schedule on idle GPUs only, schedulers must know about each other's jobs.
+\item \textbf{Multi-GPU:} \code{+data.shard=true}, sequential shard loading, NCCL timeout 6\,h, no \code{torch.compile} with DDP, \code{evaluate=false plot=false} for huge runs.
+\item \textbf{FastFrames} (\code{wwbbcustomclass}): \code{keep_unmatched_reco} keeps fakes; \code{DefaultValueFor} silently returns the previous event's vectors and segfaults on type mismatch $\to$ masked \code{particleLevel_PL_*} columns; fiducial flag via custom options; one job per DSID (empty DSIDs abort the rest).
+\item \textbf{Converter:} parallel, resumable (\code{.done_<dsid>}), \code{CONVERTER_STEP_SIZE} for memory; a ``CONVERSION DONE'' line without the marker means the job was killed.
+\end{itemize}
+
+%=====================================================================
+\chapter{Open questions and next steps}
+%=====================================================================
+\begin{itemize}
+\item Corrected 25\,GeV track comparison with the same fiducial definition as at 40\,GeV (\code{trk25_fid}); rerun the 25\,GeV track variants (large, auxiliary, near-jet, 20M) on that selection if the difference to 40\,GeV persists.
+\item $N_b$ / flavour composition: weakly constrained by reco, worse with tracks. Ideas: separate jet embedding, $b$-tag score on the associated tracks, second-$b$ observables only in 2-tag events.
+\item Regularisation: intermediate $\lambda$, weight decay + penalty, penalty on the spread of $\nu$ at fixed $R_\theta$; combined bound + penalty for tracks. Repeat the best regularisations with $t\bar t$ only (Section~\ref{sec:overfit}).
+\item 40\,GeV fiducial selection with $t\bar t$+$tW$ on both sides, to separate the selection effect from the $tW$ effect.
+\item Reco jet tokens are not always $p_T$-ordered: the third jet token can be below 40\,GeV (min.\ 33\,GeV) although the selection requires three jets $\geq40$\,GeV after sorting.
+\item Iterated AUSSIE with $\delta$ re-estimation; efficiency stress test; final threshold choice (30\,GeV recommended).
+\item Publication roadmap: systematics in the grid production, generator variations (bb4l, DR/DS, hdamp, ISR/FSR), frozen fiducial definition and observables, data-driven fakes, uncertainty model (bootstrap replicas, retraining), comparison with IBU/TUnfold.
+\end{itemize}
+
+\appendix
+\input{appendix_deleted_runs}
+
+\end{document}

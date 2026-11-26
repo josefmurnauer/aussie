@@ -50,6 +50,9 @@ effake_files = sorted(glob.glob(f"{base_effake}/*_mc23d_fullsim.root"))
 # signal only (ttbar Pythia / Herwig), same cuts at reco and particle level (ntuples_config_signal_lowpt.yml)
 base_lowpt = "/ptmp/mpp/mjosef/WbWb_analysis/FastFrames/output_ntuples_signal_lowpt"
 lowpt_files = sorted(glob.glob(f"{base_lowpt}/*_mc23d_fullsim.root"))
+# track ntuples (stdm13trk): same selection, plus reco tracks and particle-level particles (ntuples_config_trk.yml)
+base_trk = "/ptmp/mpp/mjosef/WbWb_analysis/FastFrames/output_ntuples_trk"
+trk_files = sorted(glob.glob(f"{base_trk}/*_mc23d_fullsim.root"))
 # matched + fakes (pass_reco) + misses (pass_truth only), see convert_effake_to_parquet
 EFFAKE_JOBS = {
     "effake_sim": dict(files=[{"path": p, "dsid": dsid_of(p)} for p in effake_files if "_HW7_" not in p],
@@ -60,6 +63,10 @@ EFFAKE_JOBS = {
                       output_dir=f"{out_base}/lowpt_sim"),
     "lowpt_pseudodata": dict(files=[{"path": p, "dsid": dsid_of(p)} for p in lowpt_files if "_HW7_" in p],
                              output_dir=f"{out_base}/lowpt_pseudodata"),
+    "trk_sim": dict(files=[{"path": p, "dsid": dsid_of(p)} for p in trk_files if "_HW7_" not in p],
+                    output_dir=f"{out_base}/trk_sim", tracks=True),
+    "trk_pseudodata": dict(files=[{"path": p, "dsid": dsid_of(p)} for p in trk_files if "_HW7_" in p],
+                           output_dir=f"{out_base}/trk_pseudodata", tracks=True),
 }
 
 if __name__ == "__main__":
@@ -82,7 +89,10 @@ if __name__ == "__main__":
             cfg = EFFAKE_JOBS[job]
             files = [f for f in cfg["files"] if dsids is None or f["dsid"] in dsids]
             print(f"== {job}: {len(files)} file(s) -> {cfg['output_dir']} (miss skim: {miss_skim}, {workers} workers)")
-            kw = dict(output_dir=cfg["output_dir"], metadata=METADATA, miss_skim=miss_skim, step_size="1 GB")
+            # read-chunk size (smaller -> less memory per worker); CONVERTER_STEP_SIZE overrides
+            kw = dict(output_dir=cfg["output_dir"], metadata=METADATA, miss_skim=miss_skim,
+                      step_size=os.environ.get("CONVERTER_STEP_SIZE", "1 GB"),
+                      tracks=cfg.get("tracks", False))
             if workers == 1:
                 convert_effake_to_parquet(files, **kw)
             else:  # one input file per task, largest first

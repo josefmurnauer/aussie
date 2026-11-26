@@ -3,6 +3,8 @@ import matplotlib.pyplot as plt
 from matplotlib import gridspec
 from scipy.stats import binned_statistic
 
+from src.utils.metrics import chi2_per_bin, observable_bins, prediction_hist
+
 try:
     from atlasify import atlasify
     HAS_ATLASIFY = False
@@ -141,7 +143,7 @@ def plot_reweighting(
     show_sim=True,
     denom_idx=0,
     ratio_lims=(0.85, 1.15),
-    density=True,
+    density=False,
     add_chi2=True,
     add_legend=True,
     exp_weights=None,
@@ -183,16 +185,8 @@ def plot_reweighting(
             sim_weights = sim_weights[sim_pos]
         weights_list = [ws[..., sim_pos] for ws in weights_list]
 
-    lo, hi = xlims or np.quantile(np.hstack([sim, exp]), qlims)
-    if log_bins:
-        lo = max(lo, 1e-10)  # log requires strictly positive values
-    bins = (
-        np.arange(lo, hi + discrete + 1, discrete) - discrete / 2
-        if discrete
-        else np.logspace(np.log10(lo), np.log10(hi), num_bins)
-        if log_bins
-        else np.linspace(lo, hi, num_bins)
-    )
+    # the observable's binning rule (src.utils.metrics.observable_bins), shared with every chi2
+    bins = observable_bins(exp, sim, num_bins, qlims, xlims, log_bins, discrete)
 
     # --- data counts -----------------------------------------------------
     if exp_weights is None:
@@ -213,19 +207,8 @@ def plot_reweighting(
         err_sim = np.sqrt(sum_w2s)
 
     # --- chi2 for Sim ----------------------------------------------------
-    if add_chi2:
-        if density:
-            pull_sim = (
-                y_sim / y_sim.sum() - y_exp / y_exp.sum()
-            ) / np.sqrt(
-                (err_sim / y_sim.sum()) ** 2
-                + (err_exp / y_exp.sum()) ** 2
-            )
-        else:
-            pull_sim = (y_sim - y_exp) / np.sqrt(err_sim ** 2 + err_exp ** 2)
-
-        nonempty_sim   = (y_sim != 0) & (y_exp != 0)
-        chi2_sim       = (pull_sim[nonempty_sim] ** 2).sum() / num_bins
+    if add_chi2:  # absolute yields, also when the plot shows densities
+        chi2_sim       = chi2_per_bin(y_sim, err_sim ** 2, y_exp, err_exp ** 2)
         name_sim_label = f"{name_sim} ({chi2_sim:.2f})"
     else:
         name_sim_label = name_sim
@@ -234,15 +217,16 @@ def plot_reweighting(
     y_rews, err_rews = [], []
     for ws, vs in zip(weights_list, variance_list):
         if ws.ndim > 1:
-            y_rews.append(np.histogram(sim, bins=bins, weights=ws.mean(0))[0])
-            sum_w2s = binned_statistic(sim, (ws ** 2).mean(0), "sum", bins=bins)[0]
-            err     = np.sqrt(sum_w2s)
+            # repeats/ensemble members: mean, stat. + spread (src.utils.metrics.prediction_hist)
+            y_rew, var_rew = prediction_hist(sim, ws, bins)
+            y_rews.append(y_rew)
+            err = np.sqrt(var_rew)
         else:
             if vs is None:
                 vs = np.zeros_like(ws)
-            mom1 = np.exp(np.log(ws) + vs / 2)
+            mom1 = ws * np.exp(vs / 2)  # = exp(log w + v/2), sign-safe
             y_rews.append(np.histogram(sim, bins=bins, weights=mom1)[0])
-            mom2    = np.exp(2 * (np.log(ws) + vs))
+            mom2    = ws ** 2 * np.exp(2 * vs)  # = exp(2 (log w + v)), sign-safe
             sum_w2s = binned_statistic(sim, mom2, "sum", bins=bins)[0]
             err     = np.sqrt(sum_w2s)
         err_rews.append(err)
@@ -266,14 +250,7 @@ def plot_reweighting(
 
         # chi2 for reweighted curves only
         if add_chi2 and (label in labels_rew):
-            if density:
-                pull = (y / y.sum() - y_exp / y_exp.sum()) / np.sqrt(
-                    (err / y.sum()) ** 2 + (err_exp / y_exp.sum()) ** 2
-                )
-            else:
-                pull = (y - y_exp) / np.sqrt(err ** 2 + err_exp ** 2)
-            nonempty = (y != 0) & (y_exp != 0)
-            chi2     = (pull[nonempty] ** 2).sum() / num_bins
+            chi2     = chi2_per_bin(y, err ** 2, y_exp, err_exp ** 2)
             label   += f" ({chi2:.2f})"
 
         legend_labels.append(label)
@@ -391,7 +368,7 @@ def plot_reweighting_ensemble(
     show_sim=True,
     denom_idx=0,
     ratio_lims=(0.85, 1.15),
-    density=True,
+    density=False,
     add_chi2=True,
     exp_weights=None,
     add_legend=False,
@@ -419,16 +396,8 @@ def plot_reweighting_ensemble(
             exp_weights = exp_weights[exp_pos]
         weights_list = [ws[..., sim_pos] for ws in weights_list]
 
-    lo, hi = xlims or np.quantile(np.hstack([sim, exp]), qlims)
-    if log_bins:
-        lo = max(lo, 1e-10)  # log requires strictly positive values
-    bins = (
-        np.arange(lo, hi + discrete + 1, discrete) - discrete / 2
-        if discrete
-        else np.logspace(np.log10(lo), np.log10(hi), num_bins)
-        if log_bins
-        else np.linspace(lo, hi, num_bins)
-    )
+    # the observable's binning rule (src.utils.metrics.observable_bins), shared with every chi2
+    bins = observable_bins(exp, sim, num_bins, qlims, xlims, log_bins, discrete)
 
     if exp_weights is None:
         exp_weights = np.ones_like(exp)
@@ -606,7 +575,7 @@ def plot_reweighting_multi_ratio(
     show_sim=True,
     denom_idx=0,
     ratio_lims=(0.85, 1.15),
-    density=True,
+    density=False,
     add_chi2=True,
     exp_weights=None,
     add_legend=False,
@@ -652,16 +621,8 @@ def plot_reweighting_multi_ratio(
             exp_weights = exp_weights[exp_pos]
         weights_list = [ws[..., sim_pos] for ws in weights_list]
 
-    lo, hi = xlims or np.quantile(np.hstack([sim, exp]), qlims)
-    if log_bins:
-        lo = max(lo, 1e-10)  # log requires strictly positive values
-    bins = (
-        np.arange(lo, hi + discrete + 1, discrete) - discrete / 2
-        if discrete
-        else np.logspace(np.log10(lo), np.log10(hi), num_bins)
-        if log_bins
-        else np.linspace(lo, hi, num_bins)
-    )
+    # the observable's binning rule (src.utils.metrics.observable_bins), shared with every chi2
+    bins = observable_bins(exp, sim, num_bins, qlims, xlims, log_bins, discrete)
 
     if exp_weights is None:
         exp_weights = np.ones_like(exp)

@@ -1,4 +1,5 @@
 import os
+from datetime import timedelta
 import torch
 import torch.distributed as dist
 import torch.nn as nn
@@ -21,7 +22,8 @@ def setup_distributed():
     local_rank = int(os.environ["LOCAL_RANK"])
 
     torch.cuda.set_device(local_rank)
-    dist.init_process_group(backend="nccl", rank=rank, world_size=world_size)
+    # long timeout: with sharded data the ranks load their shards one after another (host memory)
+    dist.init_process_group(backend="nccl", rank=rank, world_size=world_size, timeout=timedelta(hours=6))
 
     return rank, world_size, local_rank
 

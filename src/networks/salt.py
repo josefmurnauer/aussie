@@ -191,6 +191,7 @@ class SALTTransformer(nn.Module):
         momentum_scale: float = 226.4290,
         drop_reference_tokens: bool = True,
         head: Optional[nn.Module] = None,
+        aux_classes: int = 0,
     ):
         super().__init__()
 
@@ -252,6 +253,16 @@ class SALTTransformer(nn.Module):
             dense_kwargs=dense_kwargs,
             attn_kwargs=attn_kwargs,
         )
+
+        # auxiliary per-token head (GN2-style, e.g. track origin): own MLP on the shared encoder
+        # output; its logits are kept in self.aux_logits for an auxiliary loss, the event output
+        # (classifier / unfolder) is unchanged
+        self.aux_classes = aux_classes
+        self.aux_logits = None
+        if aux_classes:
+            assert drop_registers, "the auxiliary head needs one encoder output per input token"
+            self.aux_head = Dense(input_size=embed_dim, output_size=aux_classes,
+                                  hidden_layers=[embed_dim], activation=activation)
 
         match pooling:
             case "mean":
@@ -325,6 +336,8 @@ class SALTTransformer(nn.Module):
 
         # salt convention: True = padding
         h, pad_mask = self.encoder(h, pad_mask=~mask, **kwargs)
+        if self.aux_classes:
+            self.aux_logits = self.aux_head(h)
 
         if self.pool is None:
             valid = ~pad_mask

@@ -17,10 +17,13 @@ class Unfolder(Model):
         joint_ensembling=False,
         norm_target=False,
         freeze_classifier=True,
+        logw_bound=None,
         **kwargs,
     ):
         super().__init__(net)
         self.cls_path = cls_path
+        # regularisation: bounded log weights, log nu = A tanh(raw / A), i.e. nu within [e^-A, e^A]
+        self.logw_bound = logw_bound
 
         # loss
         self.loss = loss
@@ -52,9 +55,12 @@ class Unfolder(Model):
         """Return the part-level data-to-sim log-likelihood ratio"""
 
         if self.lowlevel:
-            return self.net(batch.z, c=batch.cond_z, mask=batch.mask_z)
-
-        return self.net(batch.z)
+            lw = self.net(batch.z, c=batch.cond_z, mask=batch.mask_z)
+        else:
+            lw = self.net(batch.z)
+        if self.logw_bound:
+            lw = self.logw_bound * torch.tanh(lw / self.logw_bound)
+        return lw
 
 
 class KernelUnfolder(Unfolder):
@@ -65,6 +71,12 @@ class KernelUnfolder(Unfolder):
         cls_path,
         kernel_p=2,
         kernel_scale=1,
+        kernel_features="raw",
+        kernel_scale_median=False,
+        fill_diag=None,
+        kernel_normalise=False,
+        swd_projections=32,
+        swd_quantiles=16,
         **kwargs,
     ):
 
@@ -73,6 +85,98 @@ class KernelUnfolder(Unfolder):
         # kernel
         self.kernel_p = kernel_p
         self.kernel_scale = kernel_scale
+        # "raw": batch.x as is (flat feature vectors); "event": point clouds [E, px, py, pz, scalars...] ->
+        # per token (log(1 + pT), eta, cos phi, sin phi, scalars), flattened and standardised with the
+        # statistics of the first batch (frozen), so the plain Gaussian kernel weights all inputs alike;
+        # "ptE": pT and E of the muon and all jets, as they are (up to the global momentum scale of the transform);
+        # "latent": pooled event embedding of the step-1 classifier (input of its output head), standardised
+        # with the first batch: a metric learned along the reco-level differences of the two generators;
+        # "swd": sliced Wasserstein distance between the events as point clouds (per token the standardised
+        # "event" features, uniform weights over the present tokens): the tokens are projected on
+        # swd_projections fixed random directions and each projected distribution is represented by its
+        # quantile function on swd_quantiles levels, so the Euclidean distance of these embeddings is the
+        # (Monte-Carlo) sliced 2-Wasserstein distance; permutation invariant and independent of the jet
+        # multiplicity padding, and exp(-SW^2 / 2 s^2) is a positive-definite kernel
+        assert kernel_features in ("raw", "event", "ptE", "latent", "swd"), kernel_features
+        self.kernel_features = kernel_features
+        # bandwidth = kernel_scale * median pairwise distance of the batch (high-dimensional inputs)
+        self.kernel_scale_median = kernel_scale_median
+        # None: zeroed diagonal (unbiased U-statistic); a value regularises towards smaller weight variance
+        self.fill_diag = fill_diag
+        # divide the loss by the mean off-diagonal kernel value (detached): same minimum, but a narrow bandwidth
+        # (mostly K ~ 0) does not shrink the loss and its gradients towards the optimiser's epsilon
+        self.kernel_normalise = kernel_normalise
+        self.swd_projections = swd_projections
+        self.swd_quantiles = swd_quantiles
+        self.register_buffer("kernel_mean", None, persistent=False)
+        self.register_buffer("kernel_std", None, persistent=False)
+        self.register_buffer("kernel_tokens", None, persistent=False)
+        self.register_buffer("swd_theta", None, persistent=False)
+        self._latent = None
+        if kernel_features == "latent":
+            head = getattr(getattr(self.classifier, "net", None), "head", None)
+            assert head is not None, "kernel_features=latent needs a step-1 network with a separate output head"
+            head.register_forward_pre_hook(self._store_latent)
+
+    def _store_latent(self, module, args):
+        self._latent = args[0].detach()
+
+    def _standardise(self, feats, mask=None):
+        """standardise with the statistics of the first batch (frozen); mask: entries entering the statistics"""
+        if self.kernel_mean is None:
+            f = feats if mask is None else feats[mask]
+            self.kernel_mean = f.mean(0).detach()
+            self.kernel_std = f.std(0).detach().clamp(min=1e-3)
+        return (feats - self.kernel_mean) / self.kernel_std
+
+    def _token_features(self, x):
+        pt = torch.hypot(x[..., 1], x[..., 2])
+        valid = pt > 0
+        safe_pt = torch.where(valid, pt, torch.ones_like(pt))
+        eta = torch.where(valid, torch.asinh(x[..., 3] / safe_pt), torch.zeros_like(pt))
+        cos_phi = torch.where(valid, x[..., 1] / safe_pt, torch.zeros_like(pt))
+        sin_phi = torch.where(valid, x[..., 2] / safe_pt, torch.zeros_like(pt))
+        return torch.cat([torch.stack([torch.log1p(pt), eta, cos_phi, sin_phi], -1), x[..., 4:]], -1), valid
+
+    def _swd_embedding(self, x):
+        feats, valid = self._token_features(x)  # (B, T, F), (B, T)
+        feats = self._standardise(feats, valid)
+        if self.swd_theta is None:
+            g = torch.Generator().manual_seed(0)
+            theta = torch.randn(feats.shape[-1], self.swd_projections, generator=g)
+            self.swd_theta = (theta / theta.norm(dim=0, keepdim=True)).to(feats)
+        proj = feats @ self.swd_theta  # (B, T, P)
+        proj = torch.where(valid.unsqueeze(-1), proj, torch.full_like(proj, float("inf")))
+        proj = proj.sort(dim=1).values  # present tokens first, ascending
+        n = valid.sum(1).clamp(min=1)  # (B,)
+        q = (torch.arange(self.swd_quantiles, device=x.device, dtype=proj.dtype) + 0.5) / self.swd_quantiles
+        # quantile function of the uniform empirical distribution of the n present tokens at the levels q
+        idx = (q.unsqueeze(0) * n.unsqueeze(-1)).long().clamp(max=(n - 1).unsqueeze(-1))  # (B, Q)
+        quant = proj.gather(1, idx.unsqueeze(-1).expand(-1, -1, proj.shape[-1]))  # (B, Q, P)
+        # Euclidean distance^2 of the flattened embeddings = mean over projections and levels = SW_2^2
+        return quant.flatten(1) / (self.swd_projections * self.swd_quantiles) ** 0.5
+
+    def kernel_inputs(self, batch):
+        if self.kernel_features == "raw":
+            return batch.x
+        if self.kernel_features == "latent":
+            assert self._latent is not None and len(self._latent) == len(batch), "classifier forward pass missing"
+            h = self._latent
+            if h.dim() == 3:  # ensembled head input: average over members
+                h = h.mean(0)
+            return self._standardise(h)
+        x = batch.x
+        if self.kernel_features == "swd":
+            return self._swd_embedding(x)
+        if self.kernel_features == "ptE":
+            # unmodified pT and E of the muon and all jet slots (zero if absent); the slots are fixed by the
+            # token layout [spurions, muon, met, jets...], found once from the is_mu / is_jet flags
+            if self.kernel_tokens is None:
+                self.kernel_tokens = ((x[..., 4] == 1) | (x[..., 6] == 1)).any(0).nonzero().squeeze(-1)
+            x = x[:, self.kernel_tokens]
+            return torch.stack([torch.hypot(x[..., 1], x[..., 2]), x[..., 0]], -1).flatten(1)
+        feats, _ = self._token_features(x)
+        return self._standardise(feats.flatten(1))
 
     def batch_loss(self, batch: UnfoldingData):
 
@@ -106,18 +210,34 @@ class KernelUnfolder(Unfolder):
 
         # sample weights
         if batch.sample_logweights is not None:
-            loss_reg = loss_reg * batch.sample_logweights.exp().unsqueeze(-1)
+            # normalised to the batch mean: the squared norm below scales with w^2, and with the small MC
+            # weights (~1e-6 loss) the gradients fall to Adam's eps and nu barely moves (same minimum)
+            w = batch.sample_logweights.exp()
+            loss_reg = loss_reg * (w / w.mean()).unsqueeze(-1)
             if batch.sample_sign is not None:
                 loss_reg = loss_reg * batch.sample_sign.unsqueeze(-1)
 
         # compute kernel matrix K (N,N)
         # assert not self.lowlevel
-        dist = torch.cdist(batch.x, batch.x, p=self.kernel_p)  # (N, N)
-        K = torch.exp(-0.5 * dist.pow(2) / self.kernel_scale**2)
-        K.diagonal().zero_()
+        u = self.kernel_inputs(batch)
+        dist = torch.cdist(u, u, p=self.kernel_p)  # (N, N)
+        scale = self.kernel_scale
+        if self.kernel_scale_median:
+            scale = scale * dist.detach().median()
+            self.log_scalar(scale.unsqueeze(0), "kernel_bandwidth")
+        K = torch.exp(-0.5 * dist.pow(2) / scale**2)
+        if self.fill_diag is None:
+            K.diagonal().zero_()
+        else:
+            K.fill_diagonal_(self.fill_diag)
 
         B = len(batch)
         norm2 = (loss_reg.transpose(-2, -1) @ K @ loss_reg).squeeze(-1) / (B * (B - 1))
+        with torch.no_grad():
+            k_offdiag = (K.sum() - K.diagonal().sum()) / (B * (B - 1))
+        self.log_scalar(k_offdiag.unsqueeze(0), "kernel_mean_offdiag")
+        if self.kernel_normalise:
+            norm2 = norm2 / k_offdiag.clamp(min=1e-12)
 
         norm = norm2.clamp(0)  # numerical stability
 
@@ -144,13 +264,51 @@ class AutoDiffUnfolder(Unfolder):
         cls_path,
         loss="mlc",
         norm="l1",
+        logw_penalty=0.0,
+        condvar_penalty=0.0,
+        condvar_bins=16,
+        ref_path=None,
+        kl_penalty=0.0,
+        grad_penalty=0.0,
+        sobolev_delta=0.05,
+        input_noise=0.0,
         **kwargs,
     ):
 
         super().__init__(net, cls_path, freeze_classifier=False, **kwargs)
 
+        # Tikhonov reference: with ref_path (a trained unfolder run, e.g. OmniFold iteration 1, whose forward gives
+        # log nu_0(z)) the logw penalty pulls towards nu_0 instead of the prior: logw_penalty * Var_w(lw_z - lw_ref)
+        # (centred: shape only).
+        # nu_0 = E_P[R|z] carries the correction the reco level can see but nothing in its null space. The frozen
+        # reference is kept outside the module tree (not saved in model.pt, not trained)
+        self.ref_path = ref_path
+        self._ref = None
+        if ref_path is not None:
+            from src.utils.utils import load_model as _load
+            object.__setattr__(self, "_ref", _load(ref_path, freeze=True)[0])
+        # maximum entropy: + kl_penalty * KL(P nu~ || P) = <w (nu~ log nu~ - nu~ + 1)> / <w> with nu~ = nu / <nu>_w,
+        # the minimal-information choice among the valid solutions (shape only)
+        self.kl_penalty = kl_penalty
+        # Sobolev smoothness in z: + grad_penalty * <sum over tokens (d log nu / d s_token)^2>, s = log energy scale
+        # of the token (four-momentum x e^s): sensitivity of log nu to relative changes of the particle-level
+        # energies / pTs (dimensionless); estimated by a stochastic finite difference of size sobolev_delta
+        self.grad_penalty = grad_penalty
+        self.sobolev_delta = sobolev_delta
+        # input-noise smoothing (Tikhonov via Bishop's theorem): during training each particle-level token's
+        # four-momentum is scaled by (1 + input_noise * N(0, 1))
+        self.input_noise = input_noise
+
         self.loss = loss
         self.norm = norm
+        # regularisation: + logw_penalty * <lw_z^2> (MC-weighted), pulls the unfolded weights towards the prior
+        self.logw_penalty = logw_penalty
+        # targeted regularisation: + condvar_penalty * Var(lw_z | lw_x), the MC-weighted variance of the unfolded log
+        # weights among the batch events with similar classifier output (quantile bins of lw_x). The loss only fixes
+        # E[nu | x] = R(x); this penalises the spread of nu that the reco level does not constrain, without pulling the
+        # mean correction towards the prior
+        self.condvar_penalty = condvar_penalty
+        self.condvar_bins = condvar_bins
 
         # the gradnorm loss differentiates the classifier twice, which only
         # the math attention kernel supports. Networks that pick their own
@@ -160,13 +318,27 @@ class AutoDiffUnfolder(Unfolder):
             if hasattr(module, "set_attn_backend"):
                 module.set_attn_backend("torch-math")
 
+    def _forward_z(self, batch: UnfoldingData, z):
+        if self.lowlevel:
+            lw = self.net(z, c=batch.cond_z, mask=batch.mask_z)
+        else:
+            lw = self.net(z)
+        if self.logw_bound:
+            lw = self.logw_bound * torch.tanh(lw / self.logw_bound)
+        return lw
+
     def batch_loss(self, batch: UnfoldingData):
 
         # restrict to simulation only
         batch = batch[batch.labels == 0]
 
-        # forward pass unfolder
-        lw_z = self.forward(batch).squeeze(-1)
+        # forward pass unfolder (optionally on smeared / gradient-tracked particle-level inputs)
+        z = batch.z
+        if self.input_noise and self.training:
+            z = z.clone()
+            scale = 1 + self.input_noise * torch.randn(z.shape[:-1] + (1,), device=z.device, dtype=z.dtype)
+            z[..., :4] = z[..., :4] * scale
+        lw_z = self._forward_z(batch, z).squeeze(-1)
 
         # calculate gradnorm loss
         with torch.enable_grad():
@@ -273,6 +445,68 @@ class AutoDiffUnfolder(Unfolder):
         if self.ensembled:
             # make lr scale independent of ensemble size
             loss_gradnorm = loss_gradnorm * self.ensembled
+
+        if self.condvar_penalty:
+            s = lw_x.detach()
+            w = (batch.sample_logweights.exp() if batch.sample_logweights is not None else torch.ones_like(s)).detach()
+            q = torch.quantile(s.float(), torch.linspace(0, 1, self.condvar_bins + 1, device=s.device)[1:-1])
+            idx = torch.bucketize(s, q)
+            sw = torch.zeros(self.condvar_bins, device=s.device, dtype=w.dtype).index_add_(0, idx, w)
+            lz = lw_z if lw_z.dim() == 2 else lw_z.unsqueeze(0)  # (ensemble, batch)
+            mean = torch.zeros(lz.shape[0], self.condvar_bins, device=s.device, dtype=lz.dtype).index_add_(1, idx, lz * w)
+            mean = mean / sw.clamp(min=1e-12)
+            loss_cv = ((lz - mean[:, idx]).pow(2) * w).sum(-1) / w.sum()
+            loss_cv = loss_cv.sum() if self.ensembled else loss_cv.squeeze(0)
+            self.log_scalar(loss_cv, "loss_condvar")
+            loss_gradnorm = loss_gradnorm + self.condvar_penalty * loss_cv
+
+        if self.logw_penalty or self.kl_penalty or self.grad_penalty:
+            w = batch.sample_logweights.exp() if batch.sample_logweights is not None else torch.ones_like(lw_z[-1])
+            if batch.sample_sign is not None:
+                w = w * batch.sample_sign
+
+        if self.logw_penalty:
+            target = 0.0
+            if self._ref is not None:
+                if next(self._ref.parameters()).device != lw_z.device:
+                    self._ref.to(lw_z.device)
+                self._ref.eval()
+                with torch.no_grad():
+                    target = self._ref(batch).squeeze(-1)
+                    target = target.mean(0) if target.dim() > lw_z.dim() else target
+            diff = lw_z - target
+            if self._ref is not None:
+                # shape only: the global normalisation is fixed by the data (and nu_0 carries its own, ~3 % off)
+                diff = diff - ((diff * w).sum(-1, keepdim=True) / w.sum()).detach()
+            loss_pen = (diff.pow(2) * w).sum(-1) / w.sum()
+            loss_pen = loss_pen.sum() if self.ensembled else loss_pen
+            self.log_scalar(loss_pen, "loss_logw_penalty")
+            loss_gradnorm = loss_gradnorm + self.logw_penalty * loss_pen
+
+        if self.kl_penalty:
+            # nu normalised to its batch mean: KL of the shape only (log nu has a global offset of ~-0.35 from the
+            # sim/data normalisation, which the data fix and which a plain <nu log nu - nu + 1> would mostly penalise)
+            mean_nu = (lw_z.exp() * w).sum(-1, keepdim=True) / w.sum()  # signed weights allowed
+            lw_c = lw_z - mean_nu.clamp_min(1e-12).log()
+            nu = lw_c.exp()
+            loss_kl = ((nu * lw_c - nu + 1) * w).sum(-1) / w.sum()
+            loss_kl = loss_kl.sum() if self.ensembled else loss_kl
+            self.log_scalar(loss_kl, "loss_kl")
+            loss_gradnorm = loss_gradnorm + self.kl_penalty * loss_kl
+
+        if self.grad_penalty:
+            # stochastic finite difference: each token's four-momentum x e^s, s ~ N(0, delta^2) independently;
+            # E[(lw(z e^s) - lw(z))^2] / delta^2 = sum over tokens (d lw / d s_token)^2 to first order (empty slots
+            # stay 0). No double backward (the SALT mass sqrt is not differentiable for massless tokens and its edge
+            # features are computed without grad), and the edge path is included
+            d = self.sobolev_delta
+            s = d * torch.randn(z.shape[:-1] + (1,), device=z.device, dtype=z.dtype)
+            z_pert = torch.cat([z[..., :4] * s.exp(), z[..., 4:]], -1)
+            lw_pert = self._forward_z(batch, z_pert).squeeze(-1)
+            sens = (lw_pert - lw_z).pow(2) / d**2
+            loss_sob = (sens * w).sum(-1) / w.sum()
+            self.log_scalar(loss_sob, "loss_sobolev")
+            loss_gradnorm = loss_gradnorm + self.grad_penalty * loss_sob
 
         return loss_gradnorm
 

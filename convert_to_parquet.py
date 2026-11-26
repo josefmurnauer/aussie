@@ -188,6 +188,67 @@ RECO_SF_BRANCHES = (
 )
 MISS_SKIMS = ("none", "mu", "mu_b")
 
+# ---- track ntuples (stdm13trk): reco tracks and particle-level particles, reduced at conversion
+TRACK_PT_MIN = 1000.0     # MeV, for tracks and charged particles
+TRACK_ETA_MAX = 2.5
+TRACK_DZ0_MAX = 0.5       # mm, |(z0 - z_PV) sin(theta)| w.r.t. the estimated primary vertex
+TRACK_RAW_BRANCHES = ["trk_pt_NOSYS", "trk_eta", "trk_phi", "trk_charge", "trk_d0_NOSYS", "trk_z0_NOSYS",
+                      "trk_qOverP_NOSYS", "trk_select_tight_NOSYS", "trk_ftagTruthOriginLabel"]
+PARTICLE_TRACK_BRANCHES = ["particleLevel_PL_part_pt", "particleLevel_PL_part_eta", "particleLevel_PL_part_phi",
+                           "particleLevel_PL_part_charge", "particleLevel_PL_part_pdgId",
+                           "particleLevel_PL_nu_pt", "particleLevel_PL_nu_eta", "particleLevel_PL_nu_phi", "particleLevel_PL_nu_e",
+                           "particleLevel_PL_num_truth_bjets_nocuts", "particleLevel_PL_num_truth_cjets_nocuts",
+                           # renamed particle-level flags of the track ntuples (written under the old names too)
+                           "particleLevel_PL_pass_mujets_particle_NOSYS", "particleLevel_PL_pass_ejets_particle_NOSYS"]
+RENAMED_FLAGS = {"particleLevel_PL_pass_mujets_particle_NOSYS": "particleLevel_PL_pass_mujets_NOSYS",
+                 "particleLevel_PL_pass_ejets_particle_NOSYS": "particleLevel_PL_pass_ejets_NOSYS"}
+
+
+def estimate_primary_vertex(z0, pt, bin_mm=0.5, window_mm=1.0, z_max=250.0):
+    """z of the hard-scatter vertex per event from tracks: the z0 window (+-window_mm) with the
+    largest sum of min(pT, 50 GeV)^2, refined by the weighted mean z0 of its tracks (NaN without tracks)"""
+    n = len(z0)
+    counts = ak.to_numpy(ak.num(z0))
+    z = ak.to_numpy(ak.flatten(z0)).astype(np.float64)
+    w = np.minimum(ak.to_numpy(ak.flatten(pt)).astype(np.float64) / 1e3, 50.0) ** 2
+    evt = np.repeat(np.arange(n), counts)
+    nb, k = int(2 * z_max / bin_mm), int(round(window_mm / bin_mm))
+    b = np.clip(((z + z_max) / bin_mm).astype(np.int64), 0, nb - 1)
+    h = np.bincount(evt * nb + b, weights=w, minlength=n * nb).reshape(n, nb)
+    c = np.cumsum(np.pad(h, ((0, 0), (k + 1, k))), axis=1)
+    window = c[:, 2 * k + 1:] - c[:, :-2 * k - 1]
+    z_c = -z_max + (np.argmax(window, axis=1) + 0.5) * bin_mm
+    near = np.abs(z - z_c[evt]) < window_mm
+    sw = np.bincount(evt[near], weights=w[near], minlength=n)
+    swz = np.bincount(evt[near], weights=(w * z)[near], minlength=n)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        z_pv = np.where(sw > 0, swz / sw, z_c)
+    return np.where(counts > 0, z_pv, np.nan)
+
+
+def select_tracks(chunk):
+    """reco tracks: tight, pT >= 1 GeV, |eta| < 2.5, |dz0 sin(theta)| < 0.5 mm to the estimated vertex"""
+    pt, eta, z0 = chunk["trk_pt_NOSYS"], chunk["trk_eta"], chunk["trk_z0_NOSYS"]
+    base = (chunk["trk_select_tight_NOSYS"] == 1) & (pt >= TRACK_PT_MIN) & (abs(eta) < TRACK_ETA_MAX)
+    z_pv = estimate_primary_vertex(z0[base], pt[base])
+    dz = abs((z0 - z_pv) * np.sin(2 * np.arctan(np.exp(-eta))))
+    sel = base & (dz < TRACK_DZ0_MAX)
+    for k in TRACK_RAW_BRANCHES:
+        if k in chunk.fields:
+            chunk = ak.with_field(chunk, chunk[k][sel], k)
+    chunk = ak.with_field(chunk, ak.values_astype(dz[sel], np.float32), "trk_dz0sintheta")
+    return ak.with_field(chunk, z_pv.astype(np.float32), "trk_pv_z")
+
+
+def select_particles(chunk, prefix):
+    """particle level: charged particles with pT >= 1 GeV and |eta| < 2.5 (the track cuts)"""
+    pt = chunk[prefix + "PL_part_pt"]
+    sel = (chunk[prefix + "PL_part_charge"] != 0) & (pt >= TRACK_PT_MIN) & (abs(chunk[prefix + "PL_part_eta"]) < TRACK_ETA_MAX)
+    for k in ("pt", "eta", "phi", "charge", "pdgId"):
+        if prefix + "PL_part_" + k in chunk.fields:
+            chunk = ak.with_field(chunk, chunk[prefix + "PL_part_" + k][sel], prefix + "PL_part_" + k)
+    return chunk
+
 
 def normalisation_from_metadata(dsid, filelist, sum_of_weights, xsec_file, lumi):
     """xsec * genFiltEff * kFactor * lumi / sumw, as FastFrames computes it (the
@@ -262,6 +323,7 @@ def convert_effake_to_parquet(
     metadata: dict,
     miss_skim: str = "mu_b",
     step_size: str = "1 GB",
+    tracks: bool = False,
 ):
     """
     Convert efficiency/fake ntuples (reco tree incl. unpaired events with
@@ -275,11 +337,29 @@ def convert_effake_to_parquet(
                (default; the reco selection requires a b-tag, and without a b-jet
                requirement the particle level is dominated by W+jets)
     metadata: dict(filelist, sum_of_weights, xsec_file, lumi) for DSIDs without reco events.
+    tracks: track ntuples (stdm13trk): reco tracks and particle-level charged particles are
+    reduced with select_tracks / select_particles; renamed particle-level flags are also
+    written under the old names.
     """
     assert miss_skim in MISS_SKIMS, miss_skim
     os.makedirs(output_dir, exist_ok=True)
-    reco_branches = list(dict.fromkeys(RECO_BRANCHES + PARTICLE_BRANCHES + EFFAKE_RECO_EXTRA + EFFAKE_PARTICLE_EXTRA))
-    pl_fields = [b for b in PARTICLE_BRANCHES + EFFAKE_PARTICLE_EXTRA if b.startswith("particleLevel_")]
+    track_branches = (TRACK_RAW_BRANCHES + PARTICLE_TRACK_BRANCHES) if tracks else []
+    reco_branches = list(dict.fromkeys(RECO_BRANCHES + PARTICLE_BRANCHES + EFFAKE_RECO_EXTRA + EFFAKE_PARTICLE_EXTRA
+                                       + track_branches))
+    pl_fields = [b for b in PARTICLE_BRANCHES + EFFAKE_PARTICLE_EXTRA + track_branches if b.startswith("particleLevel_")]
+
+    def harmonise(chunk):
+        """track ntuples: reduced tracks/particles, old names for the renamed flags"""
+        if not tracks:
+            return chunk
+        if "trk_pt_NOSYS" in chunk.fields and len(chunk):
+            chunk = select_tracks(chunk)
+        if "particleLevel_PL_part_pt" in chunk.fields:
+            chunk = select_particles(chunk, "particleLevel_")
+        for new, old in RENAMED_FLAGS.items():
+            if new in chunk.fields:
+                chunk = ak.with_field(chunk, chunk[new], old)
+        return chunk
     summary = []
 
     for finfo in files:
@@ -316,6 +396,7 @@ def convert_effake_to_parquet(
             chunk = ak.with_field(chunk, np.where(matched, w_pl * (norm or 0.0), 0.0).astype(np.float32), "weight_truth_NOSYS")
             chunk = ak.with_field(chunk, np.full(n, dsid, dtype=np.int32), "dsid")
             chunk = chunk[[k for k in chunk.fields if k != "PL_isMatched"]]
+            chunk = harmonise(chunk)
             if template is None:
                 template = chunk[:1]
             reco_keys.append(_event_id(ak.to_numpy(chunk["runNumber"]), ak.to_numpy(chunk["eventNumber"])))
@@ -362,6 +443,10 @@ def convert_effake_to_parquet(
                 src = b.replace("particleLevel_", "")
                 if src in chunk.fields:
                     fields[b] = chunk[src]
+            if tracks:  # particle-level collections: the same reduction as for the paired events
+                sub = harmonise(ak.zip({b: fields[b] for b in fields if b.startswith("particleLevel_")}, depth_limit=1))
+                for b in sub.fields:
+                    fields[b] = sub[b]
             fields.update(_leading_bjet(chunk["PL_jet_pt"], chunk["PL_jet_eta"], chunk["PL_jet_phi"],
                                         chunk["PL_jet_e"], chunk["PL_jet_nGhosts_bHadron"]))
             fields["eventNumber"] = ak.to_numpy(chunk["eventNumber"])

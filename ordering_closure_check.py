@@ -7,7 +7,7 @@ Uses cached held-out predictions (plot_repeat_summary.py predictions_cache.npz)
 of a group of unfolders -- event weights do not depend on the jet order, so
 only the observable definition changes:
 
-  1. truth chi2/N of j1, j2, j3 pT (log bins) below and above 140 GeV, with
+  1. truth chi2/N (absolute yields) of j1, j2, j3 pT (log bins) below and above 140 GeV, with
      observables defined in pT order, dr3 order and dr_all order
   2. closure split into events where reco jets 1-3 are DeltaR-matched to the
      truth jets of the same pT rank ("ranks agree") vs. events with at least
@@ -27,6 +27,7 @@ import torch
 from omegaconf import OmegaConf
 
 from evaluate_heldout import HeldoutCache
+from src.utils.metrics import chi2_per_bin, weighted_hist
 
 PT_SPLIT = 140.0
 
@@ -54,15 +55,8 @@ def ranks_agree(raw, n_rank=3, dr_max=0.4):
 
 
 def chi2(v_e, w_e, v_s, w_s, bins):
-    y_e, _ = np.histogram(v_e, bins, weights=w_e)
-    s_e, _ = np.histogram(v_e, bins, weights=w_e**2)
-    y_s, _ = np.histogram(v_s, bins, weights=w_s)
-    s_s, _ = np.histogram(v_s, bins, weights=w_s**2)
-    n_e, n_s = y_e.sum(), y_s.sum()
-    with np.errstate(divide="ignore", invalid="ignore"):
-        pull = (y_s / n_s - y_e / n_e) / np.sqrt(s_s / n_s**2 + s_e / n_e**2)
-    ok = (y_e > 0) & (y_s > 0)
-    return float((pull[ok] ** 2).sum() / ok.sum())
+    """chi2/N on absolute yields (src.utils.metrics.chi2_per_bin)"""
+    return chi2_per_bin(*weighted_hist(v_s, w_s, bins), *weighted_hist(v_e, w_e, bins))
 
 
 def main():

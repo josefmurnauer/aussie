@@ -1,5 +1,7 @@
 import matplotlib.pyplot as plt
 import numpy as np
+
+from src.utils.effake import particle_level_reference
 import os
 import torch
 
@@ -59,7 +61,7 @@ class ClassificationExperiment(TrainingExperiment):
 
         # read (untransformed) test data
         self.log.info("Loading test data")
-        dset = instantiate(self.cfg.dataset.reader)  # TODO: Just use test loader
+        dset = self.read_dataset()  # TODO: Just use test loader
         _, _, test_set = self.split_dataset(dset)
 
         # read predicted weights
@@ -132,13 +134,18 @@ class ClassificationExperiment(TrainingExperiment):
             z_sim = test_set[:].aux_z[mask_sim]
             z_dat = test_set[:].aux_z[mask_dat] if data_has_truth else None
 
+        # efficiency/fake samples: particle-level reference = reconstructed fiducial data events,
+        # acceptance weight divided out (src/utils/effake.py); unchanged otherwise
+        z_dat_t, exp_weights_t = particle_level_reference(
+            test_set[:].event_flags, test_set[:].acceptance, mask_sim, mask_dat, z_dat, exp_weights, self.log)
+
         with PdfPages(os.path.join(savedir, "latents.pdf")) as pdf:
             for obs in self.process.observables_z:
 
                 if data_has_truth:
                     # --- linear bins: sim vs data truth, both curves ---
                     fig, ax = plotting.plot_reweighting(
-                        exp=obs.compute(z_dat).numpy(),
+                        exp=obs.compute(z_dat_t).numpy(),
                         sim=obs.compute(z_sim).numpy(),
                         weights_list=[np.exp(lw_x_sim)],
                         variance_list=[None],
@@ -152,7 +159,7 @@ class ClassificationExperiment(TrainingExperiment):
                         qlims=obs.qlims,
                         xlims=obs.xlims,
                         name_exp="Herwig Pseudo-Data",
-                        exp_weights=exp_weights,
+                        exp_weights=exp_weights_t,
                         sim_weights=sim_weights,
                     )
                     pdf.savefig(fig)
@@ -162,7 +169,7 @@ class ClassificationExperiment(TrainingExperiment):
                     # as suitable for it) ---
                     if obs.log_bins:
                         fig, ax = plotting.plot_reweighting(
-                            exp=obs.compute(z_dat).numpy(),
+                            exp=obs.compute(z_dat_t).numpy(),
                             sim=obs.compute(z_sim).numpy(),
                             weights_list=[np.exp(lw_x_sim)],
                             variance_list=[None],
@@ -177,7 +184,7 @@ class ClassificationExperiment(TrainingExperiment):
                             qlims=obs.qlims,
                             xlims=None,
                             name_exp="Herwig Pseudo-Data",
-                            exp_weights=exp_weights,
+                            exp_weights=exp_weights_t,
                             sim_weights=sim_weights,
                         )
                         pdf.savefig(fig)
@@ -323,7 +330,7 @@ class ClassificationExperiment(TrainingExperiment):
                 xlabel=r"$\log R_\theta(x)$",
                 logy=True,
                 qlims=(1e-5, 1 - 1e-5),
-                density=True,
+                density=False,  # absolute yields: chi2 and pulls never normalised
                 ratio_lims=(0.6, 1.4),
             )
 
@@ -358,8 +365,8 @@ class ClassificationExperiment(TrainingExperiment):
             if data_has_truth:
                 obs_names_z, metrics_z = compute_observable_metrics(
                     self.process.observables_z,
-                    z_dat, z_sim,
-                    exp_weights, sim_weights,
+                    z_dat_t, z_sim,
+                    exp_weights_t, sim_weights,
                     weights_list_metrics, names_list_metrics,
                     num_bins=pcfg.num_bins,
                     name_sim="MC Simulation Pythia",

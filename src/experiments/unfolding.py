@@ -3,6 +3,8 @@ from contextlib import ExitStack
 
 import matplotlib.pyplot as plt
 import numpy as np
+
+from src.utils.effake import particle_level_reference
 import os
 import torch
 
@@ -107,7 +109,7 @@ class UnfoldingExperiment(TrainingExperiment):
 
         # read (untransformed) test data
         self.log.info("Loading test data")
-        dset = instantiate(self.cfg.dataset.reader)
+        dset = self.read_dataset()
         _, _, test_set = self.split_dataset(dset)
 
         self.log.info("Reading predictions from disk")
@@ -272,6 +274,11 @@ class UnfoldingExperiment(TrainingExperiment):
             z_sim = test_set[:].aux_z[mask_sim]
             z_dat = test_set[:].aux_z[mask_dat] if data_has_truth else None
 
+        # efficiency/fake samples: particle-level reference = reconstructed fiducial data events,
+        # acceptance weight divided out (src/utils/effake.py); unchanged otherwise
+        z_dat_t, exp_weights_t = particle_level_reference(
+            test_set[:].event_flags, test_set[:].acceptance, mask_sim, mask_dat, z_dat, exp_weights, self.log)
+
         # cache per-observable TUnfold weights computed during this loop,
         # so the metrics section below doesn't need to recompute them
         tunfold_weights_by_obs = {}
@@ -335,7 +342,7 @@ class UnfoldingExperiment(TrainingExperiment):
                 if data_has_truth:
                     # --- linear bins ---
                     fig, ax = plotting.plot_reweighting(
-                        exp=obs.compute(z_dat).numpy(),
+                        exp=obs.compute(z_dat_t).numpy(),
                         sim=obs.compute(z_sim).numpy(),
                         weights_list=weights_list_obs,
                         variance_list=variance_list_obs,
@@ -348,7 +355,7 @@ class UnfoldingExperiment(TrainingExperiment):
                         logy=obs.logy,
                         qlims=obs.qlims,
                         xlims=obs.xlims,
-                        exp_weights=exp_weights,
+                        exp_weights=exp_weights_t,
                         sim_weights=sim_weights,
                         colors=colors_obs,
                     )
@@ -358,7 +365,7 @@ class UnfoldingExperiment(TrainingExperiment):
                     # --- log bins ---
                     if obs.log_bins:
                         fig, ax = plotting.plot_reweighting(
-                            exp=obs.compute(z_dat).numpy(),
+                            exp=obs.compute(z_dat_t).numpy(),
                             sim=obs.compute(z_sim).numpy(),
                             weights_list=weights_list_obs,
                             variance_list=variance_list_obs,
@@ -372,7 +379,7 @@ class UnfoldingExperiment(TrainingExperiment):
                             logy=obs.logy,
                             qlims=obs.qlims,
                             xlims=None,
-                            exp_weights=exp_weights,
+                            exp_weights=exp_weights_t,
                             sim_weights=sim_weights,
                             colors=colors_obs,
                         )
@@ -511,7 +518,7 @@ class UnfoldingExperiment(TrainingExperiment):
                     xlabel=r"$\log R_\theta(x)$",
                     logy=True,
                     qlims=(1e-5, 1 - 1e-5),
-                    density=True,
+                    density=False,  # absolute yields: chi2 and pulls never normalised
                     ratio_lims=(0.6, 1.4),
                     colors=_build_colors([names_list[-1]]),
                 )
@@ -551,8 +558,8 @@ class UnfoldingExperiment(TrainingExperiment):
             if data_has_truth:
                 obs_names_z, metrics_z = compute_observable_metrics(
                     self.process.observables_z,
-                    z_dat, z_sim,
-                    exp_weights, sim_weights,
+                    z_dat_t, z_sim,
+                    exp_weights_t, sim_weights,
                     weights_list, names_list,
                     num_bins=pcfg.num_bins,
                     name_sim="MC Simulation Pythia",
@@ -565,7 +572,7 @@ class UnfoldingExperiment(TrainingExperiment):
                     metrics_z["wasserstein"]["TUnfold"] = []
                     metrics_z["mse"]["TUnfold"] = []
                     for obs in self.process.observables_z:
-                        z_dat_v = obs.compute(z_dat).numpy()
+                        z_dat_v = obs.compute(z_dat_t).numpy()
                         z_sim_v = obs.compute(z_sim).numpy()
                         tunfold_weight = tunfold_weights_by_obs.get(obs.name)
 
@@ -577,17 +584,19 @@ class UnfoldingExperiment(TrainingExperiment):
 
                         metrics_z["chi2"]["TUnfold"].append(
                             compute_chi2(
-                                z_dat_v, z_sim_v, exp_weights, tunfold_weight,
+                                z_dat_v, z_sim_v, exp_weights_t, tunfold_weight,
                                 num_bins=pcfg.num_bins, qlims=obs.qlims, xlims=obs.xlims,
+                                log_bins=obs.log_bins, discrete=obs.discrete,
                             )
                         )
                         metrics_z["wasserstein"]["TUnfold"].append(
-                            compute_wasserstein(z_dat_v, z_sim_v, exp_weights, tunfold_weight)
+                            compute_wasserstein(z_dat_v, z_sim_v, exp_weights_t, tunfold_weight)
                         )
                         metrics_z["mse"]["TUnfold"].append(
                             compute_mse(
-                                z_dat_v, z_sim_v, exp_weights, tunfold_weight,
+                                z_dat_v, z_sim_v, exp_weights_t, tunfold_weight,
                                 num_bins=pcfg.num_bins, qlims=obs.qlims, xlims=obs.xlims,
+                                log_bins=obs.log_bins, discrete=obs.discrete,
                             )
                         )
 
@@ -743,8 +752,8 @@ class UnfoldingExperiment(TrainingExperiment):
 
                     # ---- data / pseudodata REFERENCE histogram stat unc. ----
                     if data_has_truth:
-                        z_dat_v = obs.compute(z_dat).numpy()
-                        ew = exp_weights if exp_weights is not None else np.ones_like(z_dat_v)
+                        z_dat_v = obs.compute(z_dat_t).numpy()
+                        ew = exp_weights_t if exp_weights_t is not None else np.ones_like(z_dat_v)
                         mean_d, cov_d, corr_d = bootstrap_histogram_covariance(
                             z_dat_v, ew, bins, n_boot=ucfg.n_boot, seed=ucfg.seed,
                             distribution=boot_distribution,

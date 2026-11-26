@@ -24,7 +24,7 @@ EXTRA = 7  # first per-jet extra channel after [E, px, py, pz, is_mu, is_met, is
 def jet_flavour_masks(tok, level, wp):
     """(real jet, b-jet) masks, shape (N, n_jets)"""
     jets = tok[:, 2:]
-    real = jets[..., 0] > 0
+    real = (jets[..., 0] > 0) & (jets[..., 6] > 0)  # jet tokens only (not track tokens)
     if level == "reco":
         onehot = jets[..., EXTRA:EXTRA + len(PCBT_BINS)]
         assert onehot.shape[-1] == len(PCBT_BINS), "reco tokens need reco_btag='pcbt'"
@@ -121,3 +121,22 @@ def flavour_observables(level, wp=4):
             label=rf"$N$ {cats[cat][0]}s" + ("" if level == "reco" else " (truth)"),
             xlims=(-0.5, 4.5 if cat == "b" else 8.5), discrete=True))
     return tuple(obs)
+
+
+def lowlevel_observables(level, wp=4):
+    """Low-level overview: muon, the four leading jets, the two leading b- and light jets, MET and the
+    multiplicities (no pair observables)"""
+    from src.datasets.wwbb import WWbbProcess
+    process = WWbbProcess()
+    std = {o.name: o for o in (process.observables_x if level == "reco" else process.observables_z)}
+    flav = {o.name: o for o in flavour_observables(level, wp)}
+    sfx = "" if level == "reco" else "_truth"
+    lsfx = "" if level == "reco" else r"^{\rm truth}"
+    real = lambda tok: jet_flavour_masks(tok, level, wp)[0]
+    j4 = Observable(name=f"j4_pt{sfx}", compute=lambda tok: pt(nth_jet(tok, real(tok), 3)),
+                    label=rf"4th jet $p_T{lsfx}$ [GeV]", qlims=(1e-3, 1 - 1e-3), logy=True, log_bins=True)
+    names_std = ["mu_pt", "mu_eta", "j1_pt", "j2_pt", "j3_pt"]
+    names_flav = ["b1_pt", "b2_pt", "b1_eta", "b2_eta", "light1_pt", "light2_pt"]
+    return (tuple(std[n + sfx] for n in names_std) + (j4, std["j1_eta" + sfx])
+            + tuple(flav[n + sfx] for n in names_flav)
+            + tuple(std[n + sfx] for n in ("met", "n_jets")) + (flav["n_b" + sfx], flav["n_light" + sfx]))

@@ -16,7 +16,7 @@ Fluctuation study, from the run naming unfrep_<arch>_cls<k>_rep<j>:
   - "cls-varied"  : unf rep 1 on each classifier k (step-1 + step-2 spread)
   - "unf-varied"  : classifier 1, unf reps j     (step-2 spread only)
   - ensembles (mean log weight) of both groups
-  - per-bin relative spread of the normalized truth histograms across
+  - per-bin relative spread of the (absolute-yield) truth histograms across
     each group's members, compared to the per-bin bootstrap stat. error
     (fluctuations.pdf)
 
@@ -38,9 +38,10 @@ from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import OmegaConf
 
 from evaluate_heldout import (
-    BinnedObservable, HeldoutCache, event_weights, inclusive_jet_pt, run_flatten_logweights, run_inputs,
+    BinnedObservable, HeldoutCache, as_model_input, event_weights, inclusive_jet_pt, n_tokens, run_flatten_logweights,
+    run_inputs,
 )
-from src.datasets.wwbb import WWbbData, WWbbProcess
+from src.datasets.wwbb import WWbbProcess
 from src.utils.utils import load_model
 
 
@@ -51,14 +52,10 @@ def predict_unfolder(run_dir, raw, sim, device, batch_size=16384):
     assert reader.get("holdout", None) == "exclude", (
         f"{run_dir} was not trained with dataset.reader.holdout=exclude"
     )
-    n_tok, n_tok_z = 2 + reader.max_jets, 2 + (reader.get("max_jets_truth", None) or reader.max_jets)
+    n_tok, n_tok_z = n_tokens(reader)
     idx = torch.from_numpy(np.flatnonzero(sim))
 
-    data = WWbbData(
-        x=raw.x[idx, :n_tok].clone(), z=raw.z[idx, :n_tok_z].clone(),
-        mask_x=raw.mask_x[idx, :n_tok].clone(), mask_z=raw.mask_z[idx, :n_tok_z].clone(),
-        batch_size=[len(idx)],
-    )
+    data = as_model_input(cfg, raw, idx, n_tok, n_tok_z)
     for t in instantiate(cfg.dataset.process).transforms:
         data = t.forward(data)
 
@@ -131,9 +128,9 @@ def main():
     rng = np.random.default_rng(0)
     boot = [(rng.poisson(1.0, sim.sum()), rng.poisson(1.0, dat.sum())) for _ in range(args.n_boot)]
 
-    def norm_hist(b, w_curve):
+    def abs_hist(b, w_curve):
         y, _ = b.hist_sim(w_curve)
-        return y / y.sum()
+        return y  # absolute yields, never normalised
 
     def evaluate(w_unf):
         res = {"ess_rel": ess_fraction(w_unf) / ess_fraction(w_sim)}
@@ -141,8 +138,8 @@ def main():
             res[lvl] = np.array([b.chi2(w_dat, w_unf) for b in binned[lvl]])
             res[f"{lvl}_boot"] = np.array([[b.chi2(w_dat * md, w_unf * ms) for b in binned[lvl]]
                                            for ms, md in boot])
-        res["hist"] = [norm_hist(b, w_unf) for b in binned["truth"]]
-        res["hist_boot_std"] = [np.std([norm_hist(b, w_unf * ms) for ms, _ in boot[:30]], 0)
+        res["hist"] = [abs_hist(b, w_unf) for b in binned["truth"]]
+        res["hist_boot_std"] = [np.std([abs_hist(b, w_unf * ms) for ms, _ in boot[:30]], 0)
                                 for b in binned["truth"]]
         return res
 
@@ -253,7 +250,7 @@ def main():
                                  label=f"{g}: spread")
                     axes[1].step(x, stat_err / h.mean(0), where="mid", color=f"C{gi}", ls=":",
                                  label=f"{g}: stat.")
-            axes[0].set_ylabel("unfolded / sim (norm.)")
+            axes[0].set_ylabel("unfolded / sim")
             axes[0].legend(fontsize=7, frameon=False)
             axes[0].set_title(f"Truth-level member spread: {name}")
             axes[1].set_ylabel("relative std")

@@ -16,8 +16,8 @@ Methods (groups of repeated AUSSIE runs, step 2 = unfolder):
             all; reference for the irreducible Herwig non-closure)
 The truth reference is the particle-level Herwig ttbar + tW (B) pseudo-data.
 
-Per observable: absolute chi2/N (stat. of estimate and reference, repeat
-spread, in quadrature), shape chi2/N (unit area) and the total yield ratio.
+Per observable: chi2/N on absolute yields = mean squared pull (stat. of estimate and
+reference, repeat spread, in quadrature) and the total yield ratio.
 
 Usage:
     python bkg_subtraction_test.py --out runs/heldout_eval/bkgsub
@@ -37,8 +37,10 @@ from omegaconf import OmegaConf
 
 from evaluate_heldout import event_weights
 from evaluate_unfolding_heldout import predict_unfolder
-from flavour_observables import flavour_observables
-from plot_repeat_summary import plot_bins
+from evaluate_heldout import predict
+from flavour_observables import flavour_observables, lowlevel_observables
+from plot_repeat_summary import plot_bins, score_page, weighted_auc
+from src.utils.metrics import chi2_of_repeats, combine_repeats
 from src.datasets.wwbb import WWbbData, WWbbProcess
 from src.utils import plotting_atlasstyle as pa
 
@@ -73,6 +75,7 @@ def main():
     ap.add_argument("--num_bins", type=int, default=15)
     ap.add_argument("--patterns", nargs=3, default=None, metavar=("PSUB", "RECOSUB", "SIGONLY"),
                     help="override the run globs of the three methods (testing)")
+    ap.add_argument("--obs_set", default="lowlevel", choices=("lowlevel", "all"))
     args = ap.parse_args()
     methods = METHODS if args.patterns is None else tuple(
         (k, l, p, c, ls) for (k, l, _, c, ls), p in zip(METHODS, args.patterns))
@@ -81,7 +84,7 @@ def main():
     cache = dict(np.load(cache_path)) if os.path.exists(cache_path) else {}
 
     # ---- per method: held-out events of its own sim/data and the unfolded sim weights
-    est, prior, ref = {}, None, None
+    est, prior, ref, info = {}, None, None, {}
     for key, label, pattern, *_ in methods:
         runs = sorted(os.path.normpath(r) for r in glob.glob(pattern))
         assert runs, f"no runs for {key}"
@@ -108,19 +111,55 @@ def main():
             print(f"  {key} {os.path.basename(os.path.dirname(r))}: sum w_est {w_est.sum():.0f}, "
                   f"unfolded-minus-nominal background {bkg_shift:.0f}")
         est[key] = dict(z=raw.z[sim], w=per_run, runs=runs)
+        info[key] = dict(raw=raw, model_in=model_in, sim=sim, dat=dat, w=w)
         if key == "sigonly":  # all-signal pseudo-data and sim: truth reference and the Pythia prior
             assert sig[dat].all() and sig[sim].all()
             ref = dict(z=raw.z[dat], w=w[dat])
             prior = dict(z=raw.z[sim], w=w[sim])
         print(f"{key}: {len(runs)} runs, {sim.sum()} sim ({(~sig[sim]).sum()} background) / {dat.sum()} data events")
 
-    observables = list(WWbbProcess().observables_z) + list(flavour_observables("truth", 4))
+    observables = lowlevel_observables("truth") if args.obs_set == "lowlevel" else \
+        list(WWbbProcess().observables_z) + list(flavour_observables("truth", 4))
     rows = {}
+
+    def cached(key, fn):
+        if key not in cache:
+            print(f"  predicting {key}")
+            cache[key] = fn()
+            np.savez(cache_path, **cache)
+        return cache[key]
+
+    scores = {}
+    ref_info = info["sigonly"]
+    for key, label, _, color, ls in methods:
+        i, r0 = info[key], est[key]["runs"][0]
+        cls_run = os.path.normpath(OmegaConf.load(os.path.join(r0, ".hydra/config.yaml")).model.cls_path)
+        scores[key] = dict(
+            x=cached(f"score_x:{cls_run}", lambda: predict(cls_run, i["raw"], args.device)),
+            z_ref=cached(f"nu_ref:{r0}", lambda: predict_unfolder(r0, ref_info["model_in"], ref_info["dat"], args.device)),
+            z_prior=cached(f"nu_prior:{r0}", lambda: predict_unfolder(r0, ref_info["model_in"], ref_info["sim"], args.device)))
+    auc = {}
     with PdfPages(os.path.join(args.out, "bkg_subtraction.pdf")) as pdf:
+        # overall performance: reco log R_theta(x) (the method's own pseudo-data vs its reweighted sim)
+        # and particle-level log nu(z) (truth signal vs the signal estimate), first run of each method
+        for key, label, _, color, ls in methods:
+            i, sc, lw0 = info[key], scores[key], cache[est[key]["runs"][0]]
+            sim, dat, w = i["sim"], i["dat"], i["w"]
+            w_unf = w[sim] * np.exp(lw0)
+            score_page(pdf, os.path.join(args.out, "png", f"score_x_{key}.png"), sc["x"][dat], w[dat], sc["x"][sim], w[sim],
+                       [(f"{label} (run 1)", w_unf, color, ls)], r"$R_\theta(x)$ (own pseudo-data incl. background)",
+                       f"{label}: reco level")
+            score_page(pdf, os.path.join(args.out, "png", f"score_z_{key}.png"), sc["z_ref"], ref["w"], sc["z_prior"],
+                       prior["w"], [(f"{label}: signal estimate (run 1)", est[key]["w"][0], color, ls, lw0)],
+                       r"$\nu(z)$ (truth signal vs signal estimate)", f"{label}: particle level")
+            auc[key] = dict(x=weighted_auc(sc["x"][dat], w[dat], sc["x"][sim], w_unf),
+                            x_prior=weighted_auc(sc["x"][dat], w[dat], sc["x"][sim], w[sim]),
+                            z=weighted_auc(sc["z_ref"], ref["w"], lw0, est[key]["w"][0]),
+                            z_prior=weighted_auc(sc["z_ref"], ref["w"], sc["z_prior"], prior["w"]))
         for obs in observables:
             v_ref = obs.compute(ref["z"]).numpy()
             v_pri = obs.compute(prior["z"]).numpy()
-            bins = plot_bins(obs, v_ref, v_pri, args.num_bins, 10)
+            bins = plot_bins(obs, v_ref, v_pri, args.num_bins)
             centers = np.sqrt(bins[1:] * bins[:-1]) if obs.log_bins else 0.5 * (bins[1:] + bins[:-1])
             y_ref, e_ref = hist(v_ref, ref["w"], bins)
 
@@ -141,19 +180,17 @@ def main():
                 ys = np.array([h[0] for h in hs])
                 mean, stat = ys.mean(0), np.mean([h[1] for h in hs], 0)
                 std = ys.std(0, ddof=1) if len(ys) > 1 else np.zeros_like(mean)
-                err = np.sqrt(stat**2 + std**2 + e_ref**2)
+                reps = [(h[0], h[1] ** 2) for h in hs]
+                chi2_abs = chi2_of_repeats(reps, y_ref, e_ref**2)[0]
+                # pull panel: the per-bin terms of that chi2 (stat. + repeat spread of the estimate, truth stat.)
+                err = np.sqrt(combine_repeats(reps)[1] + e_ref**2)
                 ok = (y_ref != 0) & (err > 0)
-                chi2_abs = float((((mean - y_ref) / np.where(ok, err, 1)) ** 2)[ok].sum() / ok.sum())
-                n_e, n_r = mean.sum(), y_ref.sum()
-                err_s = np.sqrt((stat**2 + std**2) / n_e**2 + e_ref**2 / n_r**2)
-                chi2_shape = float((((mean / n_e - y_ref / n_r) / np.where(ok, err_s, 1)) ** 2)[ok].sum() / ok.sum())
                 # total yield from the unbinned weights (incl. under/overflow and NaN-free events)
                 tot = np.array([wr[np.isfinite(v)].sum() for wr in est[key]["w"]])
                 ratio = float(tot.mean() / ref["w"][np.isfinite(v_ref)].sum())
-                row[key] = dict(chi2_abs=chi2_abs, chi2_shape=chi2_shape, yield_ratio=ratio)
+                row[key] = dict(chi2_abs=chi2_abs, yield_ratio=ratio)
                 ax.step(bins, pa._dup_last(mean), where="post", color=color, ls=ls, lw=1.5,
-                        label=rf"{label} ($n$={len(ys)}): $\chi^2_{{abs}}/N$={chi2_abs:.2f}, "
-                              rf"shape {chi2_shape:.2f}, yield {ratio:.3f}")
+                        label=rf"{label} ($n$={len(ys)}): $\chi^2/N$={chi2_abs:.2f}, yield {ratio:.3f}")
                 with np.errstate(divide="ignore", invalid="ignore"):
                     rax.step(bins, pa._dup_last(mean / y_ref), where="post", color=color, ls=ls, lw=1.5)
                     rax.errorbar(centers, mean / y_ref, yerr=np.sqrt(stat**2 + std**2) / y_ref, fmt="none",
@@ -184,11 +221,12 @@ def main():
             fig.savefig(os.path.join(args.out, "png", f"{obs.name}.png"), dpi=110)
             plt.close(fig)
 
-    json.dump(rows, open(os.path.join(args.out, "summary.json"), "w"), indent=1)
+    json.dump(dict(chi2=rows, auc=auc), open(os.path.join(args.out, "summary.json"), "w"), indent=1)
+    print(json.dumps(auc, indent=1))
     keys = [m[0] for m in methods]
-    print(f"\n{'observable':22s}" + "".join(f"{k + ' abs/shape/yield':>30s}" for k in keys))
+    print(f"\n{'observable':22s}" + "".join(f"{k + ' chi2/yield':>20s}" for k in keys))
     for name, row in rows.items():
-        print(f"{name:22s}" + "".join(f"{row[k]['chi2_abs']:10.2f}{row[k]['chi2_shape']:9.2f}{row[k]['yield_ratio']:10.4f}"
+        print(f"{name:22s}" + "".join(f"{row[k]['chi2_abs']:10.2f}{row[k]['yield_ratio']:10.4f}"
                                       for k in keys))
     print(f"\nWrote {args.out}/bkg_subtraction.pdf and summary.json")
 

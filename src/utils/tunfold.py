@@ -79,17 +79,11 @@ def compute_tunfold_result(
     (unregularized) inversion mixing reco bins together, which is
     exactly the instability this baseline is meant to illustrate.
 
-    The observed reco histogram `y` (and its variance) is rescaled by a
-    single GLOBAL CONSTANT (sim_w.sum() / y.sum()) BEFORE inversion, so
-    the result is calibrated to Sim's raw weight-sum total rather than
-    Data's -- matching the convention plotting.plot_reweighting uses for
-    Classifier/AUSSIE (both naturally satisfy sum(weight*sim_w) ~
-    sum(sim_w) for a converged density-ratio estimator). Without this,
-    TUnfold's curve would be displayed offset by roughly
-    sum(exp_weights)/sum(sim_weights) relative to Classifier/AUSSIE, a
-    pure display artifact that does NOT affect chi2/Wasserstein/MSE
-    (already normalization-invariant) or the correlation matrix (already
-    scale-invariant).
+    The observed reco histogram `y` is unfolded as it is, so the result is
+    calibrated to the DATA total, like Classifier/AUSSIE (trained on raw,
+    unnormalised weights with equal sim/data event counts, their reweighted
+    sim reproduces the data yield). chi2 and MSE are computed on absolute
+    yields (src.utils.metrics.chi2_per_bin), so the normalisation matters.
 
     Returns a TUnfoldResult with both a per-event weight/log-variance
     pair (for direct use with plotting.plot_reweighting) and the full
@@ -127,17 +121,6 @@ def compute_tunfold_result(
     y, _ = np.histogram(x_dat_v, bins=reco_edges, weights=exp_w)
     var_y, _ = np.histogram(x_dat_v, bins=reco_edges, weights=exp_w ** 2)
 
-    # ------------------------------------------------------------------
-    # Rescale y and V_y to Sim's raw total BEFORE inverting (see
-    # docstring above for rationale). Single global constant -- does not
-    # affect chi2/Wasserstein/MSE or the correlation matrix.
-    # ------------------------------------------------------------------
-    total_y = y.sum()
-    total_sim = sim_w.sum()
-    display_rescale = (total_sim / total_y) if total_y > 0 else 1.0
-
-    y = y * display_rescale
-    var_y = var_y * display_rescale ** 2
     V_y = np.diag(var_y)
 
     # ------------------------------------------------------------------

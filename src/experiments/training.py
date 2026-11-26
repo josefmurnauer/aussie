@@ -1,3 +1,4 @@
+import gc
 import torch
 import torch.distributed as dist
 import os
@@ -76,7 +77,10 @@ class TrainingExperiment(BaseExperiment):
             )
             trainer.run_training()
 
-            del self.dataloaders
+            # the trainer holds references to the dataloaders (and with on_gpu the whole dataset on
+            # the GPU): release both before the evaluation loads the data again
+            del self.dataloaders, trainer
+            gc.collect()
             torch.cuda.empty_cache()
 
             if self.world_size > 1:
@@ -182,12 +186,23 @@ class TrainingExperiment(BaseExperiment):
         dcfg = self.cfg.data
         tcfg = self.cfg.training
 
-        # read data
-        dset = instantiate(self.cfg.dataset.reader)
+        # read data. With data.shard (multi-GPU training) every rank reads only its own shard of the
+        # events, and the ranks read one after another to bound the host memory (the evaluation
+        # after the training runs on the main process only, with its shard)
+        shard = self.world_size > 1 and dcfg.get("shard", False)
+        serial = shard and training
+        for r in range(self.world_size if serial else 1):
+            if not serial or r == self.rank:
+                dset = self.read_dataset()
 
-        # preprocess (on cpu)
-        for transform in self.process.transforms:
-            dset = transform.forward(dset)
+                # preprocess (on cpu)
+                for transform in self.process.transforms:
+                    dset = transform.forward(dset)
+                if shard and dcfg.on_gpu and self.cfg.use_gpu:
+                    dset = dset.to(self.device)
+                    gc.collect()
+            if serial:
+                dist.barrier()
 
         # optionally attach per-replica bootstrap weights (data population
         # only) for K-way ensembled data statistical uncertainty -- BEFORE
@@ -250,7 +265,7 @@ class TrainingExperiment(BaseExperiment):
 
             is_train_split = (i == 0) and training
 
-            if is_train_split and self.world_size > 1:
+            if is_train_split and self.world_size > 1 and not shard:
                 # DistributedSampler shards the training split across
                 # ranks (each rank sees a disjoint 1/world_size subset
                 # per epoch) and handles its own shuffling -- mutually
@@ -284,6 +299,12 @@ class TrainingExperiment(BaseExperiment):
             )
 
         return dataloaders
+
+    def read_dataset(self):
+        "Read the (untransformed) dataset; with data.shard only this rank's shard (rank 0 in evaluation/plots)"
+        if self.world_size > 1 and self.cfg.data.get("shard", False):
+            return instantiate(self.cfg.dataset.reader, shard=(self.rank, self.world_size))
+        return instantiate(self.cfg.dataset.reader)
 
     def split_dataset(self, dset):
 

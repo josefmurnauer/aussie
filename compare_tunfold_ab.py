@@ -216,10 +216,10 @@ def main(
             bins = (np.logspace(np.log10(max(lo, 1e-10)), np.log10(hi), 15)
                     if obs_z.log_bins else np.linspace(lo, hi, 15))
 
-            y_sim, _ = np.histogram(z_sim_v, bins=bins, weights=sim_w_raw, density=True)
+            y_sim, _ = np.histogram(z_sim_v, bins=bins, weights=sim_w_raw)
             y_dat = None
             if data_has_truth:
-                y_dat, _ = np.histogram(z_dat_v, bins=bins, weights=exp_w, density=True)
+                y_dat, _ = np.histogram(z_dat_v, bins=bins, weights=exp_w)
 
             fig, (ax, axr) = plt.subplots(
                 2, 1, figsize=(6, 6), sharex=True,
@@ -232,7 +232,7 @@ def main(
 
             for tag in MATRIX_TAGS:
                 w = results[tag].weight
-                y, _ = np.histogram(z_sim_v, bins=bins, weights=w, density=True)
+                y, _ = np.histogram(z_sim_v, bins=bins, weights=w)
                 ax.step(bins, dup(y), where="post", color=TAG_COLOR[tag], lw=1.6, label=TAG_LABEL[tag])
 
                 if y_dat is not None:
@@ -241,7 +241,7 @@ def main(
                     axr.step(bins, dup(ratio), where="post", color=TAG_COLOR[tag], lw=1.4)
 
             # ---- direct AUSSIE result (no matrix inversion/correction at all) ----
-            y_aussie, _ = np.histogram(z_sim_v, bins=bins, weights=sim_w_star, density=True)
+            y_aussie, _ = np.histogram(z_sim_v, bins=bins, weights=sim_w_star)
             ax.step(bins, dup(y_aussie), where="post", color=TAG_COLOR["AUSSIE"], lw=1.8,
                     label=TAG_LABEL["AUSSIE"])
 
@@ -261,7 +261,7 @@ def main(
                 ax.set_xscale("log")
                 axr.set_xscale("log")
 
-            ax.set_ylabel("Density")
+            ax.set_ylabel("Events")
             ax.legend(frameon=False, fontsize=7, ncol=2)
             ax.set_title(name, fontsize=11)
             fig.tight_layout()
@@ -381,7 +381,8 @@ def main(
                     ("wasserstein", compute_wasserstein),
                     ("mse", compute_mse),
                 ):
-                    kwargs = dict(num_bins=15, qlims=qlims) if m_name != "wasserstein" else {}
+                    kwargs = dict(num_bins=15, qlims=qlims, xlims=obs_z.xlims, log_bins=obs_z.log_bins,
+                                  discrete=obs_z.discrete) if m_name != "wasserstein" else {}
                     for tag in ALL_TAGS:
                         weight = results[tag].weight if tag != "AUSSIE" else sim_w_star
                         val = m_fn(z_dat_v, z_sim_v, exp_w, weight, **kwargs)

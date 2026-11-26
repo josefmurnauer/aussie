@@ -1,0 +1,142 @@
+\chapter{Run inventory: deleted runs}\label{app:deleted}
+On 2026-10-27 the following run directories were deleted from \texttt{runs/} to free space (about 5.9\,GB). Their results are documented in the chapters given below; the per-run settings (Hydra overrides apart from paths, event counts and device) are listed so that each run can be reproduced. The evaluation outputs in \texttt{runs/heldout\_eval} were kept.
+\subsection*{A hyperparameter / architecture sweeps (SALT)}
+\textbf{Purpose:} SALT hyperparameter and architecture sweep (learning rate, batch size, dropout, network size, edge features, pretraining).\\ \textbf{Result:} Settings of the default SALT config chosen from it; see the chapter on network and training.
+{\scriptsize\begin{longtable}{p{0.27\textwidth}p{0.09\textwidth}p{0.56\textwidth}}\toprule run & date & settings \\ \midrule\endhead
+\texttt{sweep\_salt\_base} & 2026-10-01 & ClassificationExperiment: defaults \\
+\texttt{sweep\_salt\_bs4096} & 2026-10-01 & ClassificationExperiment: training.batch\_size=4096 \\
+\texttt{sweep\_salt\_lr1e-4} & 2026-10-01 & ClassificationExperiment: training.lr=1e-4 \\
+\texttt{sweep\_salt\_lr3e-4} & 2026-10-01 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{sweep\_salt\_lr3e-4\_drop} & 2026-10-01 & ClassificationExperiment: training.lr=3e-4 model.net.dropout=0.1 \\
+\texttt{sweep\_salt\_lr3e-4\_large} & 2026-10-01 & ClassificationExperiment: training.lr=3e-4 model.net.embed\_dim=128 model.net.num\_blocks=6 model.net.num\_heads=8 model.net.ls\_init=1e-3 model.net.drop\_path=0.1 \\
+\texttt{sweep\_salt\_lr3e-4\_noedge} & 2026-10-01 & ClassificationExperiment: training.lr=3e-4 model.net.edge\_embed\_dim=0 model.net.pooling=mean \\
+\texttt{sweep\_salt\_pretrain} & 2026-10-01 & PretrainingExperiment: defaults \\
+\texttt{sweep\_salt\_pretrained} & 2026-10-01 & ClassificationExperiment: training.lr=3e-4 pretrain\_path=runs/sweep\_salt\_pretrain/2026-10-01\_15-31-38/ \\
+\texttt{cls\_wwbb\_salt\_edges} & 2026-10-01 & ClassificationExperiment: defaults \\
+\texttt{cls\_wwbb\_salt\_noedge\_mean} & 2026-10-01 & ClassificationExperiment: model.net.edge\_embed\_dim=0 model.net.pooling=mean \\
+\bottomrule\end{longtable}}
+\subsection*{B data-size / number-of-jets scan}
+\textbf{Purpose:} Training-data size (2M vs 10M) and number of jets (3 vs 10) scan.\\ \textbf{Result:} More data and 10 jets helped; see the chapters on network and jet inputs.
+{\scriptsize\begin{longtable}{p{0.27\textwidth}p{0.09\textwidth}p{0.56\textwidth}}\toprule run & date & settings \\ \midrule\endhead
+\texttt{scan\_salt\_n2M\_j3} & 2026-10-01 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{scan\_salt\_n2M\_j10} & 2026-10-01 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{scan\_salt\_n10M\_j3} & 2026-10-01 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{scan\_salt\_n10M\_j10} & 2026-10-01 & ClassificationExperiment: training.lr=3e-4 \\
+\bottomrule\end{longtable}}
+\subsection*{C SALT vs L-GATr repeats, step-2 repeats}
+\textbf{Purpose:} Repeated trainings SALT vs L-GATr (step 1) and step-2 repeats per classifier; ttbar-only variant.\\ \textbf{Result:} SALT better than L-GATr (untuned); step-1 noise dominates; see the network chapter.
+{\scriptsize\begin{longtable}{p{0.27\textwidth}p{0.09\textwidth}p{0.56\textwidth}}\toprule run & date & settings \\ \midrule\endhead
+\texttt{rep\_salt\_rep1} & 2026-10-01 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep2} & 2026-10-02 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep3} & 2026-10-02 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep4} & 2026-10-02 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep5} & 2026-10-02 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep6} & 2026-10-04 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep7} & 2026-10-04 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep8} & 2026-10-04 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep9} & 2026-10-04 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep10} & 2026-10-04 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep11} & 2026-10-04 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep12} & 2026-10-04 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep13} & 2026-10-04 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep14} & 2026-10-04 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_salt\_rep15} & 2026-10-04 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{rep\_lgatr\_rep1} & 2026-10-01 & ClassificationExperiment: defaults \\
+\texttt{rep\_lgatr\_rep2} & 2026-10-02 & ClassificationExperiment: defaults \\
+\texttt{rep\_lgatr\_rep3} & 2026-10-02 & ClassificationExperiment: defaults \\
+\texttt{rep\_lgatr\_rep4} & 2026-10-02 & ClassificationExperiment: defaults \\
+\texttt{rep\_lgatr\_rep5} & 2026-10-02 & ClassificationExperiment: defaults \\
+\texttt{unfrep\_salt\_cls1\_rep1} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_salt\_cls1\_rep2} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_salt\_cls1\_rep3} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_salt\_cls2\_rep1} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_salt\_cls3\_rep1} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_salt\_cls4\_rep1} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_salt\_cls5\_rep1} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_lgatr\_cls1\_rep1} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_lgatr\_cls1\_rep2} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_lgatr\_cls1\_rep3} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_lgatr\_cls2\_rep1} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_lgatr\_cls3\_rep1} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_lgatr\_cls4\_rep1} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{unfrep\_lgatr\_cls5\_rep1} & 2026-10-02 & UnfoldingExperiment: defaults \\
+\texttt{tt\_salt\_cls} & 2026-10-04 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{unftt\_salt\_cls1\_rep1} & 2026-10-04 & UnfoldingExperiment: defaults \\
+\bottomrule\end{longtable}}
+\subsection*{D ensembles, iterations, noise studies, 3-jet repeats}
+\textbf{Purpose:} Classifier ensembles, iterated AUSSIE, ensemble-noise studies, unbiased l2 gradient norm, 3-jet repeats.\\ \textbf{Result:} Ensembles reduce step-1 noise \~\{\}1/sqrt(N); no systematic gain; see the network chapter.
+{\scriptsize\begin{longtable}{p{0.27\textwidth}p{0.09\textwidth}p{0.56\textwidth}}\toprule run & date & settings \\ \midrule\endhead
+\texttt{ens\_salt\_e1} & -- & (no saved config) \\
+\texttt{ens\_salt\_e2} & -- & (no saved config) \\
+\texttt{ens\_salt\_e3} & -- & (no saved config) \\
+\texttt{ens\_salt\_j3} & -- & (no saved config) \\
+\texttt{ens\_iter2\_salt} & -- & (no saved config) \\
+\texttt{iter2\_from\_e1} & unf & UnfoldingExperiment: defaults \\
+\texttt{iter2\_salt\_rep1} & 2026-10-05 & ClassificationExperiment: training.lr=3e-4 prev\_it\_path=/scratch/mjosef/Unfolding/aussie/runs/iter2\_from\_e1 \\
+\texttt{iter2\_salt\_rep2} & 2026-10-05 & ClassificationExperiment: training.lr=3e-4 prev\_it\_path=/scratch/mjosef/Unfolding/aussie/runs/iter2\_from\_e1 \\
+\texttt{iter2\_salt\_rep3} & 2026-10-05 & ClassificationExperiment: training.lr=3e-4 prev\_it\_path=/scratch/mjosef/Unfolding/aussie/runs/iter2\_from\_e1 \\
+\texttt{iter2\_salt\_rep4} & 2026-10-05 & ClassificationExperiment: training.lr=3e-4 prev\_it\_path=/scratch/mjosef/Unfolding/aussie/runs/iter2\_from\_e1 \\
+\texttt{iter2\_salt\_rep5} & 2026-10-05 & ClassificationExperiment: training.lr=3e-4 prev\_it\_path=/scratch/mjosef/Unfolding/aussie/runs/iter2\_from\_e1 \\
+\texttt{unfiter2\_salt\_e1} & 2026-10-05 & UnfoldingExperiment: prev\_it\_path=/scratch/mjosef/Unfolding/aussie/runs/iter2\_from\_e1 \\
+\texttt{unfens\_salt\_e1} & 2026-10-04 & UnfoldingExperiment: defaults \\
+\texttt{unfens\_salt\_e1\_cont} & 2026-10-04 & UnfoldingExperiment: defaults \\
+\texttt{unfens\_salt\_e2} & 2026-10-04 & UnfoldingExperiment: defaults \\
+\texttt{unfens\_salt\_e3} & 2026-10-04 & UnfoldingExperiment: defaults \\
+\texttt{unfens\_salt\_j3} & 2026-10-07 & UnfoldingExperiment: defaults \\
+\texttt{unfl2u\_salt\_e1} & 2026-10-05 & UnfoldingExperiment: model.norm=l2\_unbiased \\
+\texttt{compare\_unfens\_e3\_j3} & -- & (no saved config) \\
+\texttt{j3\_salt\_rep2} & 2026-10-07 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{j3\_salt\_rep3} & 2026-10-07 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{j3\_salt\_rep4} & 2026-10-07 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{j3\_salt\_rep5} & 2026-10-07 & ClassificationExperiment: training.lr=3e-4 \\
+\bottomrule\end{longtable}}
+\subsection*{E ideas without improvement (flattening, dR orderings, raw GN2 probabilities, pcbt\_u, no-b-tag baseline, particle-level-only features)}
+\textbf{Purpose:} Ideas without improvement: n\_jets / jet-pT flattening, dR orderings, raw GN2 probabilities, pcbt\_u, no-b-tag baseline, all-sim step 2, particle-level-only features.\\ \textbf{Result:} No gain or worse; PCBT one-hot kept; new information must enter at reco; see jet-input and flavour chapters.
+{\scriptsize\begin{longtable}{p{0.27\textwidth}p{0.09\textwidth}p{0.56\textwidth}}\toprule run & date & settings \\ \midrule\endhead
+\texttt{lowpt\_cls\_flat\_jetpt} & 2026-10-15 & ClassificationExperiment: training.lr=3e-4 +dataset.reader.flatten\_table=/scratch/mjosef/Unfolding/aussie/data/flatten/jet\_pt.npz \\
+\texttt{lowpt\_unf\_flat\_jetpt} & 2026-10-15 & UnfoldingExperiment: +dataset.reader.flatten\_table=/scratch/mjosef/Unfolding/aussie/data/flatten/jet\_pt.npz \\
+\texttt{lowpt\_cls\_flat\_njets} & 2026-10-15 & ClassificationExperiment: training.lr=3e-4 +dataset.reader.flatten\_table=/scratch/mjosef/Unfolding/aussie/data/flatten/n\_jets.npz \\
+\texttt{lowpt\_unf\_flat\_njets} & 2026-10-15 & UnfoldingExperiment: +dataset.reader.flatten\_table=/scratch/mjosef/Unfolding/aussie/data/flatten/n\_jets.npz \\
+\texttt{lowpt\_cls\_order\_dr3} & 2026-10-15 & ClassificationExperiment: training.lr=3e-4 +dataset.reader.jet\_order=dr3 \\
+\texttt{lowpt\_unf\_order\_dr3} & 2026-10-15 & UnfoldingExperiment: +dataset.reader.jet\_order=dr3 \\
+\texttt{lowpt\_cls\_order\_drall} & 2026-10-15 & ClassificationExperiment: training.lr=3e-4 +dataset.reader.jet\_order=dr\_all \\
+\texttt{lowpt\_unf\_order\_drall} & 2026-10-15 & UnfoldingExperiment: +dataset.reader.jet\_order=dr\_all \\
+\texttt{abc\_cls\_btag\_probs} & 2026-10-15 & ClassificationExperiment: training.lr=3e-4 +dataset.reader.reco\_btag=probs +dataset.reader.truth\_flavour=true model.net.num\_flags=8 \\
+\texttt{abc\_unf\_btag\_probs} & 2026-10-16 & UnfoldingExperiment: +dataset.reader.reco\_btag=probs +dataset.reader.truth\_flavour=true model.net.num\_flags=7 \\
+\texttt{abc\_cls\_btag\_pcbt\_u} & 2026-10-19 & ClassificationExperiment: training.lr=3e-4 +dataset.reader.reco\_btag=pcbt\_u +dataset.reader.truth\_flavour=true model.net.num\_flags=11 \\
+\texttt{abc\_unf\_btag\_pcbt\_u} & 2026-10-19 & UnfoldingExperiment: +dataset.reader.reco\_btag=pcbt\_u +dataset.reader.truth\_flavour=true model.net.num\_flags=7 \\
+\texttt{abc\_cls\_base\_trk} & 2026-10-15 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{abc\_unf\_base\_trk} & 2026-10-15 & UnfoldingExperiment: defaults \\
+\texttt{abc\_unf\_fullsim} & 2026-10-15 & UnfoldingExperiment: defaults \\
+\texttt{ptl\_cls\_reco3} & 2026-10-19 & ClassificationExperiment: training.lr=3e-4 \\
+\texttt{ptl\_unf\_flav\_only} & 2026-10-19 & UnfoldingExperiment: +dataset.reader.truth\_flavour=true model.net.num\_flags=7 \\
+\texttt{ptl\_unf\_r3t10} & 2026-10-19 & UnfoldingExperiment: defaults \\
+\texttt{ptl\_unf\_r3t3} & 2026-10-19 & UnfoldingExperiment: defaults \\
+\bottomrule\end{longtable}}
+\subsection*{F superseded versions (first acceptance/efficiency round; first 25 GeV round with the tW mismatch)}
+\textbf{Purpose:} First acceptance/efficiency round (40 GeV, effake v1) and first 25 GeV round with the tW mismatch.\\ \textbf{Result:} Superseded by effake2\_* and lowpt\_tt / lowpt\_tttw; see the acceptance/efficiency and selection chapters.
+{\scriptsize\begin{longtable}{p{0.27\textwidth}p{0.09\textwidth}p{0.56\textwidth}}\toprule run & date & settings \\ \midrule\endhead
+\texttt{effake\_cls\_closure\_acc} & 2026-10-20 & ClassificationExperiment: +dataset.reader.reco\_btag=pcbt training.lr=3e-4 +dataset.reader.split\_half\_sim=0 +dataset.reader.split\_half\_data=1 +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=reco +dataset.reader.truth\_flavour=true model.net.num\_flags=10 \\
+\texttt{effake\_cls\_herwig\_acc} & 2026-10-20 & ClassificationExperiment: +dataset.reader.reco\_btag=pcbt training.lr=3e-4 +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=reco +dataset.reader.truth\_flavour=true model.net.num\_flags=10 \\
+\texttt{effake\_cls\_herwig\_noacc} & 2026-10-20 & ClassificationExperiment: +dataset.reader.reco\_btag=pcbt training.lr=3e-4 +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=reco +dataset.reader.truth\_flavour=true model.net.num\_flags=10 \\
+\texttt{effake\_unf\_closure\_acc} & 2026-10-20 & UnfoldingExperiment: +dataset.reader.reco\_btag=pcbt +dataset.reader.split\_half\_sim=0 +dataset.reader.split\_half\_data=1 +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=reco +dataset.reader.truth\_flavour=true model.net.num\_flags=7 \\
+\texttt{effake\_unf\_herwig\_acc} & 2026-10-20 & UnfoldingExperiment: +dataset.reader.reco\_btag=pcbt +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=reco +dataset.reader.truth\_flavour=true model.net.num\_flags=7 \\
+\texttt{effake\_unf\_herwig\_noacc} & 2026-10-20 & UnfoldingExperiment: +dataset.reader.reco\_btag=pcbt +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=reco +dataset.reader.truth\_flavour=true model.net.num\_flags=7 \\
+\texttt{acc\_cls\_ttbar} & 2026-10-20 & ClassificationExperiment: +dataset.reader.reco\_btag=pcbt training.lr=3e-4 +dataset.reader.event\_selection\_sim=nonfid\_reco +dataset.reader.event\_selection\_data=fid\_reco model.net.num\_flags=10 \\
+\texttt{acc\_cls\_ttbar\_h0} & 2026-10-20 & ClassificationExperiment: +dataset.reader.reco\_btag=pcbt training.lr=3e-4 +dataset.reader.event\_selection\_sim=nonfid\_reco +dataset.reader.event\_selection\_data=fid\_reco +dataset.reader.split\_half\_sim=0 +dataset.reader.split\_half\_data=0 model.net.num\_flags=10 \\
+\texttt{lowpt\_cls\_herwig\_acc} & 2026-10-23 & ClassificationExperiment: +dataset.reader.fiducial=lowpt training.lr=3e-4 +dataset.reader.reco\_btag=pcbt +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=reco +dataset.reader.truth\_flavour=true model.net.num\_flags=10 \\
+\texttt{lowpt\_unf\_herwig\_acc} & 2026-10-23 & UnfoldingExperiment: +dataset.reader.fiducial=lowpt +dataset.reader.reco\_btag=pcbt +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=reco +dataset.reader.truth\_flavour=true model.net.num\_flags=7 \\
+\texttt{lowpt\_cls\_closure\_acc} & 2026-10-23 & ClassificationExperiment: +dataset.reader.fiducial=lowpt training.lr=3e-4 +dataset.reader.split\_half\_sim=0 +dataset.reader.split\_half\_data=1 +dataset.reader.reco\_btag=pcbt +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=reco +dataset.reader.truth\_flavour=true model.net.num\_flags=10 \\
+\texttt{lowpt\_unf\_closure\_acc} & 2026-10-23 & UnfoldingExperiment: +dataset.reader.fiducial=lowpt +dataset.reader.split\_half\_sim=0 +dataset.reader.split\_half\_data=1 +dataset.reader.reco\_btag=pcbt +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=reco +dataset.reader.truth\_flavour=true model.net.num\_flags=7 \\
+\texttt{lowpt\_acc\_cls\_all} & 2026-10-22 & ClassificationExperiment: +dataset.reader.fiducial=lowpt training.lr=3e-4 +dataset.reader.reco\_btag=pcbt +dataset.reader.event\_selection\_sim=nonfid\_reco +dataset.reader.event\_selection\_data=fid\_reco model.net.num\_flags=10 \\
+\texttt{lowpt\_acc\_cls\_h0} & 2026-10-22 & ClassificationExperiment: +dataset.reader.fiducial=lowpt training.lr=3e-4 +dataset.reader.reco\_btag=pcbt +dataset.reader.event\_selection\_sim=nonfid\_reco +dataset.reader.event\_selection\_data=fid\_reco +dataset.reader.split\_half\_sim=0 +dataset.reader.split\_half\_data=0 model.net.num\_flags=10 \\
+\texttt{lowpt\_eff\_cls\_all} & 2026-10-22 & ClassificationExperiment: +dataset.reader.fiducial=lowpt training.lr=3e-4 +dataset.reader.event\_selection\_sim=fid\_miss +dataset.reader.event\_selection\_data=fid\_reco +dataset.reader.weight\_level=truth +dataset.reader.truth\_flavour=true +dataset.reader.swap\_levels=true model.net.num\_flags=7 plot=false \\
+\texttt{lowpt\_eff\_cls\_h0} & 2026-10-22 & ClassificationExperiment: +dataset.reader.fiducial=lowpt training.lr=3e-4 +dataset.reader.event\_selection\_sim=fid\_miss +dataset.reader.event\_selection\_data=fid\_reco +dataset.reader.weight\_level=truth +dataset.reader.truth\_flavour=true +dataset.reader.swap\_levels=true +dataset.reader.split\_half\_sim=0 +dataset.reader.split\_half\_data=0 model.net.num\_flags=7 plot=false \\
+\bottomrule\end{longtable}}
+\subsection*{G regularisation tests without improvement}
+\textbf{Purpose:} Unfolder regularisation tests without improvement: unbiased l2 norm, weight decay 0.05, patience 3.\\ \textbf{Result:} No gain (l2\_unbiased much worse); see the weights and regularisation chapter.
+{\scriptsize\begin{longtable}{p{0.27\textwidth}p{0.09\textwidth}p{0.56\textwidth}}\toprule run & date & settings \\ \midrule\endhead
+\texttt{reg40\_l2unbiased} & 2026-10-26 & UnfoldingExperiment: +dataset.reader.reco\_btag=pcbt +dataset.reader.truth\_flavour=true +dataset.reader.reco\_jet\_pt\_min=40 +dataset.reader.reco\_mu\_pt\_min=40 +dataset.reader.fiducial=reco +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=fid\_reco model.net.num\_flags=7 model.norm=l2\_unbiased \\
+\texttt{reg40\_wd005} & 2026-10-26 & UnfoldingExperiment: +dataset.reader.reco\_btag=pcbt +dataset.reader.truth\_flavour=true +dataset.reader.reco\_jet\_pt\_min=40 +dataset.reader.reco\_mu\_pt\_min=40 +dataset.reader.fiducial=reco +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=fid\_reco model.net.num\_flags=7 training.optimizer.weight\_decay=0.05 \\
+\texttt{reg40\_pat3} & 2026-10-26 & UnfoldingExperiment: +dataset.reader.reco\_btag=pcbt +dataset.reader.truth\_flavour=true +dataset.reader.reco\_jet\_pt\_min=40 +dataset.reader.reco\_mu\_pt\_min=40 +dataset.reader.fiducial=reco +dataset.reader.event\_selection\_sim=fid\_reco +dataset.reader.event\_selection\_data=fid\_reco model.net.num\_flags=7 \\
+\bottomrule\end{longtable}}
