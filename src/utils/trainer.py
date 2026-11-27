@@ -258,13 +258,14 @@ class Trainer:
                 # averaged inside validate_one_epoch when distributed,
                 # so this comparison is consistent across ranks even
                 # though only rank 0 actually writes the checkpoint)
+                # (the best loss is tracked whether or not the best checkpoint is
+                # saved: early stopping counts the epochs since it improved)
                 if (val_loss := self.epoch_val_losses[-1]) < self.best_val_loss:
                     self.patience_counter = 0
+                    self.best_val_loss = val_loss
 
-                    if self.cfg.save_best_epoch:  # save best checkpoint
-                        self.best_val_loss = val_loss
-                        if self.is_main:
-                            self.save()
+                    if self.cfg.save_best_epoch and self.is_main:  # save best checkpoint
+                        self.save()
 
                 elif self.cfg.patience:  # early stopping
                     self.patience_counter += 1
