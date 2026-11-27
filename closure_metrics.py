@@ -34,6 +34,7 @@ from evaluate_heldout import MAX_JETS_EVAL, BinnedObservable, event_weights
 from flavour_observables import lowlevel_observables
 from src.datasets.wwbb import WWbbData, flatten_logweights, lookup_logw_table
 from src.utils.metrics import chi2_per_bin
+from src.utils.prediction_cache import PredictionCache, event_fingerprint
 
 SKIP = ("n_", "b2_pt")
 
@@ -67,7 +68,8 @@ def main():
     kind, path = (args.truth.split(":", 1) + [""])[:2]
     log_r = (flatten_logweights(zs, path) if kind == "flatten" else
              lookup_logw_table(raw.truth_key.numpy()[sim], path) if kind == "table" else np.zeros(sim.sum()))
-    cache = dict(np.load(args.cache))
+    cache = PredictionCache(args.cache)
+    events = event_fingerprint(raw)
     observables = [o for o in lowlevel_observables("truth") if not o.name.startswith(SKIP)]
     vals = {o.name: o.compute(zs).numpy() for o in observables}
 
@@ -78,7 +80,7 @@ def main():
     for label, rl in runs:
         per = []
         for r in rl:
-            lnu = cache[os.path.normpath(r)]
+            lnu = cache.lookup(os.path.normpath(r), events)
             dr, dn = log_r - wmean(log_r, w), lnu - wmean(lnu, w)
             trivial = kind == "none"  # r = 1: no slope / correlation / closure fraction
             b = np.nan if trivial else wmean(dr * dn, w) / wmean(dr * dr, w)

@@ -35,6 +35,7 @@ from evaluate_heldout import MAX_JETS_EVAL, HeldoutCache, event_weights
 from flavour_observables import lowlevel_observables
 from plot_repeat_summary import plot_bins
 from src.utils.metrics import chi2_per_bin
+from src.utils.prediction_cache import PredictionCache, event_fingerprint
 
 SKIP = ("n_", "b2_pt")
 
@@ -46,7 +47,7 @@ def setup(run_glob, cache_path):
     raw = HeldoutCache(cfg.dataset.reader)("pt", "pcbt", True)
     lab, w = raw.labels.numpy(), event_weights(raw)
     sim, dat = lab == 0, lab == 1
-    lnu = np.load(cache_path)[os.path.normpath(run)]
+    lnu = PredictionCache(cache_path).lookup(os.path.normpath(run), event_fingerprint(raw))
     assert len(lnu) == sim.sum(), (run, len(lnu), sim.sum())
     return dict(run=run, z_sim=raw.z[np.flatnonzero(sim)], z_dat=raw.z[np.flatnonzero(dat)],
                 w_sim=w[sim], w_dat=w[dat], nu=np.exp(lnu))

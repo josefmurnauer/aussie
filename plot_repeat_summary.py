@@ -59,6 +59,7 @@ from evaluate_unfolding_heldout import predict_unfolder
 from flavour_observables import flavour_observables, lowlevel_observables
 from src.datasets.wwbb import WWbbData
 from src.utils.weights import mean_logweight
+from src.utils.prediction_cache import PredictionCache, event_fingerprint
 from src.datasets.wwbb import WWbbProcess
 from src.utils import plotting_atlasstyle as pa
 from src.utils.metrics import chi2_per_bin, combine_repeats, observable_bins
@@ -268,8 +269,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "cmd.txt"), "w") as f:  # to regenerate the page later
         f.write(" ".join(shlex.quote(x) for x in sys.argv) + "\n")
-    cache_path = os.path.join(args.out, "predictions_cache.npz")
-    cache = dict(np.load(cache_path)) if os.path.exists(cache_path) else {}
+    cache = PredictionCache(os.path.join(args.out, "predictions_cache.npz"))
 
     first_cfg = OmegaConf.load(os.path.join(groups[0][2][0], ".hydra/config.yaml"))
     heldout = HeldoutCache(first_cfg.dataset.reader)
@@ -280,32 +280,26 @@ def main():
     sim, dat = labels == 0, labels == 1
     w_sim, w_dat = w[sim], w[dat]
     max_jets = raw.mask_x.shape[1] - 2
+    events = event_fingerprint(raw)  # every cached prediction below is per event of this set
 
     # per-run sim event weights (cached, inference is the slow part)
     weights = {}
     for label, kind, runs, *_ in groups:
         weights[label] = []
         for r in runs:
-            key = os.path.normpath(r)
-            if key not in cache:
-                print(f"  predicting {key}")
+            def run_logweights(r=r, kind=kind):
                 raw_r = heldout(**run_inputs(OmegaConf.load(os.path.join(r, ".hydra/config.yaml"))))
                 lw = predict(r, raw_r, args.device)[sim] if kind == "cls" else \
                     predict_unfolder(r, raw_r, sim, args.device)
-                cache[key] = mean_logweight(lw) if lw.ndim > 1 else lw
-                np.savez(cache_path, **cache)
-            weights[label].append(w_sim * np.exp(cache[key]))
+                return mean_logweight(lw) if lw.ndim > 1 else lw
+            weights[label].append(w_sim * np.exp(cache.get(os.path.normpath(r), events, run_logweights)))
         if kind == "ens":
-            weights[label] = [w_sim * np.exp(mean_logweight([cache[os.path.normpath(r)] for r in runs]))]  # arithmetic mean of nu
+            weights[label] = [w_sim * np.exp(mean_logweight([cache.get(os.path.normpath(r), events, None) for r in runs]))]  # arithmetic mean of nu
 
     # overall-performance scores (cached): the classifier score log R_theta(x) on all events and,
     # for unfolders, log nu(z) on the Herwig truth (the sim part is the reweighting itself)
     def cached(key, fn):
-        if key not in cache:
-            print(f"  predicting {key}")
-            cache[key] = fn()
-            np.savez(cache_path, **cache)
-        return cache[key]
+        return cache.get(key, events, fn)
 
     scores = {}
     for label, kind, runs, *_ in ([] if args.no_scores else groups):
@@ -328,7 +322,7 @@ def main():
             members = runs if kind == "ens" else runs[:1]
             s["z_dat"] = np.mean([cached(f"nu_dat:{os.path.normpath(m)}",
                                          lambda m=m: predict_unfolder(m, raw_u(), dat, args.device)) for m in members], 0)
-            s["z_sim"] = np.mean([cache[os.path.normpath(m)] for m in members], 0)
+            s["z_sim"] = np.mean([cache.get(os.path.normpath(m), events, None) for m in members], 0)
         scores[label] = s
     def judge_scores(spec, default_name):
         """(name, log R(z) on all held-out events) of a particle-level classifier (swap_levels=true)"""

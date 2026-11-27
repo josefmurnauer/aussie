@@ -41,6 +41,7 @@ from plot_repeat_summary import plot_bins
 from src.datasets.wwbb import WWbbData, WWbbProcess
 from src.utils import plotting_atlasstyle as pa
 from src.utils.metrics import chi2_per_bin, combine_repeats
+from src.utils.prediction_cache import PredictionCache, event_fingerprint
 from matplotlib.backends.backend_pdf import PdfPages
 
 N_TOK_FLAGS = 7  # [E, px, py, pz, is_mu, is_met, is_jet]
@@ -81,8 +82,7 @@ def main():
                     help="efficiency classifier runs per group (same order as --group; 'none' to skip)")
     args = ap.parse_args()
     os.makedirs(os.path.join(args.out, "png"), exist_ok=True)
-    cache_path = os.path.join(args.out, "predictions_cache.npz")
-    cache = dict(np.load(cache_path)) if os.path.exists(cache_path) else {}
+    cache = PredictionCache(os.path.join(args.out, "predictions_cache.npz"))
     colors = ["#1f5aa6", "#e07a1f", "#2a9d8f", "#6A4C93", "#B22222"]
 
     results, summary = [], {}
@@ -94,6 +94,7 @@ def main():
         raw = load_fiducial(cfg.dataset.reader)
         lab, w, flags = raw.labels.numpy(), event_weights(raw), raw.event_flags.numpy()
         sim, dat = lab == 0, lab == 1
+        events = event_fingerprint(raw)  # the group's fiducial held-out set (the cache is shared by all groups)
         n_feat = N_TOK_FLAGS + (4 if cfg.dataset.reader.get("truth_flavour", False) else 0)
         model_in = WWbbData(x=raw.x, z=raw.z[..., :n_feat], mask_x=raw.mask_x, mask_z=raw.mask_z, batch_size=[len(raw)])
         # explicit efficiency eps(z) for the paired sim events (classifier on particle-level inputs)
@@ -103,20 +104,11 @@ def main():
             swapped = WWbbData(x=raw.z, z=raw.x, mask_x=raw.mask_z, mask_z=raw.mask_x, labels=raw.labels, batch_size=[len(raw)])
             lw_e = []
             for r in eff:
-                key = f"eff:{r}:{label}"
-                if key not in cache:
-                    print(f"  predicting efficiency {r}")
-                    cache[key] = predict(r, swapped, args.device)[sim]
-                    np.savez(cache_path, **cache)
-                lw_e.append(cache[key])
+                lw_e.append(cache.get(f"eff:{r}:{label}", events, lambda r=r: predict(r, swapped, args.device)[sim]))
             eps = 1.0 / (1.0 + np.exp(-np.mean(lw_e, axis=0)))
         lws = []
         for r in runs:
-            if r not in cache:
-                print(f"  predicting {r}")
-                cache[r] = predict_unfolder(r, model_in, sim, args.device)
-                np.savez(cache_path, **cache)
-            lws.append(cache[r])
+            lws.append(cache.get(r, events, lambda r=r: predict_unfolder(r, model_in, sim, args.device)))
         reco_sim, reco_dat = (flags[sim] & 1) > 0, (flags[dat] & 1) > 0
         w_s, w_d = w[sim], w[dat]
         y_tot = np.array([(w_s * np.exp(l)).sum() for l in lws])

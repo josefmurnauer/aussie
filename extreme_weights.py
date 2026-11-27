@@ -42,6 +42,7 @@ from omegaconf import OmegaConf
 
 from evaluate_heldout import MAX_JETS_EVAL, event_weights, run_inputs
 from src.datasets.wwbb import PCBT_BINS, WWbbData
+from src.utils.prediction_cache import PredictionCache, event_fingerprint
 
 TW_DSIDS = (601352, 601355)
 PCBT_TAGGED = (5, 6)  # PCBT bins counted as b-tagged (77% WP)
@@ -99,16 +100,16 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
-    cache = np.load(os.path.join(args.summary, "predictions_cache.npz"))
-    key = next(k for k in cache.files if k.startswith("score_x:") and
+    raw = load(args.run)
+    events = event_fingerprint(raw)
+    cache = PredictionCache(os.path.join(args.summary, "predictions_cache.npz"))
+    key = next(k for k in cache.data if k.startswith("score_x:") and
                os.path.normpath(k[8:]).endswith(os.path.normpath(args.run)))
-    lw = cache[key].astype(np.float64)
+    lw = cache.lookup(key, events).astype(np.float64)
     lz = None
     if args.judge:
-        lz = cache[next(k for k in cache.files if k.startswith("judge:") and
-                        os.path.normpath(k[6:]).endswith(os.path.normpath(args.judge)))].astype(np.float64)
-
-    raw = load(args.run)
+        lz = cache.lookup(next(k for k in cache.data if k.startswith("judge:") and
+                               os.path.normpath(k[6:]).endswith(os.path.normpath(args.judge))), events).astype(np.float64)
     assert len(raw) == len(lw), f"held-out set ({len(raw)}) does not match the cached scores ({len(lw)})"
     labels = raw.labels.numpy().astype(int)
     sim, dat = labels == 0, labels == 1

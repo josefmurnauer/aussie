@@ -41,6 +41,7 @@ from evaluate_heldout import predict
 from flavour_observables import flavour_observables, lowlevel_observables
 from plot_repeat_summary import plot_bins, score_page, weighted_auc
 from src.utils.metrics import chi2_of_repeats, combine_repeats
+from src.utils.prediction_cache import PredictionCache, event_fingerprint
 from src.datasets.wwbb import WWbbData, WWbbProcess
 from src.utils import plotting_atlasstyle as pa
 
@@ -80,8 +81,7 @@ def main():
     methods = METHODS if args.patterns is None else tuple(
         (k, l, p, c, ls) for (k, l, _, c, ls), p in zip(METHODS, args.patterns))
     os.makedirs(os.path.join(args.out, "png"), exist_ok=True)
-    cache_path = os.path.join(args.out, "predictions_cache.npz")
-    cache = dict(np.load(cache_path)) if os.path.exists(cache_path) else {}
+    cache = PredictionCache(os.path.join(args.out, "predictions_cache.npz"))
 
     # ---- per method: held-out events of its own sim/data and the unfolded sim weights
     est, prior, ref, info = {}, None, None, {}
@@ -91,16 +91,13 @@ def main():
         raw = load(OmegaConf.load(os.path.join(runs[0], ".hydra/config.yaml")).dataset.reader)
         lab, dsid, w = raw.labels.numpy(), raw.dsid.numpy(), event_weights(raw)
         sim, dat = lab == 0, lab == 1
+        events = event_fingerprint(raw)  # the method's own held-out set (the cache is shared by the methods)
         sig = np.isin(dsid, SIGNAL_DSIDS)
         model_in = WWbbData(x=raw.x, z=raw.z[..., :N_FLAGS_MODEL], mask_x=raw.mask_x, mask_z=raw.mask_z,
                             batch_size=[len(raw)])
         per_run = []
         for r in runs:
-            if r not in cache:
-                print(f"  predicting {r}")
-                cache[r] = predict_unfolder(r, model_in, sim, args.device)
-                np.savez(cache_path, **cache)
-            lw = cache[r]
+            lw = cache.get(r, events, lambda r=r: predict_unfolder(r, model_in, sim, args.device))
             w_unf = w[sim] * np.exp(lw)
             # signal estimate per sim event: signal events carry their unfolded weight;
             # background events contribute (unfolded - nominal), i.e. the nominal
@@ -111,7 +108,7 @@ def main():
             print(f"  {key} {os.path.basename(os.path.dirname(r))}: sum w_est {w_est.sum():.0f}, "
                   f"unfolded-minus-nominal background {bkg_shift:.0f}")
         est[key] = dict(z=raw.z[sim], w=per_run, runs=runs)
-        info[key] = dict(raw=raw, model_in=model_in, sim=sim, dat=dat, w=w)
+        info[key] = dict(raw=raw, model_in=model_in, sim=sim, dat=dat, w=w, events=events)
         if key == "sigonly":  # all-signal pseudo-data and sim: truth reference and the Pythia prior
             assert sig[dat].all() and sig[sim].all()
             ref = dict(z=raw.z[dat], w=w[dat])
@@ -122,12 +119,8 @@ def main():
         list(WWbbProcess().observables_z) + list(flavour_observables("truth", 4))
     rows = {}
 
-    def cached(key, fn):
-        if key not in cache:
-            print(f"  predicting {key}")
-            cache[key] = fn()
-            np.savez(cache_path, **cache)
-        return cache[key]
+    def cached(key, events, fn):
+        return cache.get(key, events, fn)
 
     scores = {}
     ref_info = info["sigonly"]
@@ -135,15 +128,18 @@ def main():
         i, r0 = info[key], est[key]["runs"][0]
         cls_run = os.path.normpath(OmegaConf.load(os.path.join(r0, ".hydra/config.yaml")).model.cls_path)
         scores[key] = dict(
-            x=cached(f"score_x:{cls_run}", lambda: predict(cls_run, i["raw"], args.device)),
-            z_ref=cached(f"nu_ref:{r0}", lambda: predict_unfolder(r0, ref_info["model_in"], ref_info["dat"], args.device)),
-            z_prior=cached(f"nu_prior:{r0}", lambda: predict_unfolder(r0, ref_info["model_in"], ref_info["sim"], args.device)))
+            x=cached(f"score_x:{cls_run}", i["events"], lambda: predict(cls_run, i["raw"], args.device)),
+            z_ref=cached(f"nu_ref:{r0}", ref_info["events"],
+                         lambda: predict_unfolder(r0, ref_info["model_in"], ref_info["dat"], args.device)),
+            z_prior=cached(f"nu_prior:{r0}", ref_info["events"],
+                           lambda: predict_unfolder(r0, ref_info["model_in"], ref_info["sim"], args.device)))
     auc = {}
     with PdfPages(os.path.join(args.out, "bkg_subtraction.pdf")) as pdf:
         # overall performance: reco log R_theta(x) (the method's own pseudo-data vs its reweighted sim)
         # and particle-level log nu(z) (truth signal vs the signal estimate), first run of each method
         for key, label, _, color, ls in methods:
-            i, sc, lw0 = info[key], scores[key], cache[est[key]["runs"][0]]
+            i, sc = info[key], scores[key]
+            lw0 = cache.get(est[key]["runs"][0], i["events"], None)
             sim, dat, w = i["sim"], i["dat"], i["w"]
             w_unf = w[sim] * np.exp(lw0)
             score_page(pdf, os.path.join(args.out, "png", f"score_x_{key}.png"), sc["x"][dat], w[dat], sc["x"][sim], w[sim],

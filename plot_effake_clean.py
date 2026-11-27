@@ -35,6 +35,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import OmegaConf
 
 from src.utils.metrics import combine_repeats
+from src.utils.prediction_cache import PredictionCache, event_fingerprint
 from evaluate_effake import FIDUCIAL_LABELS, N_TOK_FLAGS, chi2_abs, hist, load_fiducial
 from evaluate_heldout import event_weights, predict
 from evaluate_unfolding_heldout import predict_unfolder
@@ -67,8 +68,7 @@ def main():
     ap.add_argument("--obs_set", default="lowlevel", choices=("lowlevel", "all"))
     args = ap.parse_args()
     os.makedirs(os.path.join(args.out, "png"), exist_ok=True)
-    cache_path = os.path.join(args.cache_dir, "predictions_cache.npz")
-    cache = dict(np.load(cache_path)) if os.path.exists(cache_path) else {}
+    cache = PredictionCache(os.path.join(args.cache_dir, "predictions_cache.npz"))
 
     runs = runs_of(args.run)
     cfg = OmegaConf.load(os.path.join(runs[0], ".hydra/config.yaml"))
@@ -76,17 +76,16 @@ def main():
     raw = load_fiducial(cfg.dataset.reader)
     lab, w, flags = raw.labels.numpy(), event_weights(raw), raw.event_flags.numpy()
     sim, dat = lab == 0, lab == 1
+    # --run's fiducial held-out set: --ref_run predictions that evaluate_effake made on another
+    # group's set are recomputed on this one
+    events = event_fingerprint(raw)
     n_feat = N_TOK_FLAGS + (4 if cfg.dataset.reader.get("truth_flavour", False) else 0)
     model_in = WWbbData(x=raw.x, z=raw.z[..., :n_feat], mask_x=raw.mask_x, mask_z=raw.mask_z, batch_size=[len(raw)])
 
     def unfolded_lw(pattern):
         out = []
         for r in runs_of(pattern):
-            if r not in cache:
-                print(f"  predicting {r}")
-                cache[r] = predict_unfolder(r, model_in, sim, args.device)
-                np.savez(cache_path, **cache)
-            out.append(cache[r])
+            out.append(cache.get(r, events, lambda r=r: predict_unfolder(r, model_in, sim, args.device)))
         return out
 
     lws = unfolded_lw(args.run)
@@ -96,12 +95,7 @@ def main():
         swapped = WWbbData(x=raw.z, z=raw.x, mask_x=raw.mask_z, mask_z=raw.mask_x, labels=raw.labels, batch_size=[len(raw)])
         lw_e = []
         for r in runs_of(args.eff_run):
-            key = f"eff:{r}:{args.label}"
-            if key not in cache:
-                print(f"  predicting efficiency {r}")
-                cache[key] = predict(r, swapped, args.device)[sim]
-                np.savez(cache_path, **cache)
-            lw_e.append(cache[key])
+            lw_e.append(cache.get(f"eff:{r}:{args.label}", events, lambda r=r: predict(r, swapped, args.device)[sim]))
         eps = 1.0 / (1.0 + np.exp(-np.mean(lw_e, axis=0)))
 
     w_s, w_d = w[sim], w[dat]
@@ -112,11 +106,7 @@ def main():
 
     # overall-performance scores (cached): step-1 classifier on all events, unfolder on the Herwig truth
     def cached(key, fn):
-        if key not in cache:
-            print(f"  predicting {key}")
-            cache[key] = fn()
-            np.savez(cache_path, **cache)
-        return cache[key]
+        return cache.get(key, events, fn)
 
     cls_run = os.path.normpath(cfg.model.cls_path)
     s_x = cached(f"score_x:{cls_run}", lambda: predict(cls_run, raw, args.device))

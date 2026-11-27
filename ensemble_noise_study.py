@@ -32,6 +32,7 @@ from evaluate_heldout import BinnedObservable, load_heldout, predict
 from evaluate_unfolding_heldout import predict_unfolder
 from src.datasets.wwbb import WWbbProcess
 from src.utils.weights import mean_logweight
+from src.utils.prediction_cache import PredictionCache, event_fingerprint
 from src.utils.weights import event_weights
 
 DEFAULT_COMPARISONS = [
@@ -57,8 +58,7 @@ def main():
         print(f"{t}: {len(s)} singles, {len(e)} ensembles of {K}")
 
     os.makedirs(args.out, exist_ok=True)
-    cache_path = os.path.join(args.out, "predictions_cache.npz")
-    cache = dict(np.load(cache_path)) if os.path.exists(cache_path) else {}
+    cache = PredictionCache(os.path.join(args.out, "predictions_cache.npz"))
 
     first = comparisons[0][2][0]
     raw = load_heldout(OmegaConf.load(os.path.join(first, ".hydra/config.yaml")).dataset.reader)
@@ -66,16 +66,14 @@ def main():
     w = event_weights(raw)  # signed
     sim, dat = labels == 0, labels == 1
     w_sim, w_dat = w[sim], w[dat]
+    events = event_fingerprint(raw)
 
     def weights(run, kind):
-        key = os.path.normpath(run)
-        if key not in cache:
-            print(f"  predicting {key}")
+        def compute():
             lw = predict(run, raw, args.device)[sim] if kind == "cls" else \
                 predict_unfolder(run, raw, sim, args.device)
-            cache[key] = mean_logweight(lw) if lw.ndim > 1 else lw
-            np.savez(cache_path, **cache)
-        return w_sim * np.exp(cache[key])
+            return mean_logweight(lw) if lw.ndim > 1 else lw
+        return w_sim * np.exp(cache.get(os.path.normpath(run), events, compute))
 
     process = WWbbProcess()
     levels = {

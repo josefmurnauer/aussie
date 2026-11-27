@@ -33,6 +33,7 @@ from matplotlib.colors import LogNorm
 from omegaconf import OmegaConf
 
 from evaluate_heldout import HeldoutCache, event_weights
+from src.utils.prediction_cache import PredictionCache, event_fingerprint
 from flavour_observables import lowlevel_observables
 from plot_repeat_summary import weighted_auc
 
@@ -81,7 +82,7 @@ def main():
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
-    cache = dict(np.load(args.cache))
+    cache = PredictionCache(args.cache)
     setups = [(lab, os.path.normpath(glob.glob(g)[0])) for lab, g in args.setup]
 
     cfg0 = OmegaConf.load(os.path.join(setups[0][1], ".hydra/config.yaml"))
@@ -90,13 +91,14 @@ def main():
     w = event_weights(raw)
     sim, dat = lab == 0, lab == 1
     w_p, w_h = w[sim], w[dat]
+    events = event_fingerprint(raw)
     obs = {o.name: o for o in lowlevel_observables("truth")}
     vals = {n: (obs[n].compute(raw.z[sim]).numpy(), obs[n].compute(raw.z[dat]).numpy()) for n in OBS_2D}
     colors = ["#1f5aa6", "#e07a1f", "#2a9d8f", "#B22222", "#6A4C93"]
 
     def score_x(run):
         cls = os.path.normpath(OmegaConf.load(os.path.join(run, ".hydra/config.yaml")).model.cls_path)
-        return cache[f"score_x:{cls}"]
+        return cache.lookup(f"score_x:{cls}", events)
 
     with PdfPages(os.path.join(args.out, "weights.pdf")) as pdf:
         # ---- 1. weight distributions
@@ -109,7 +111,7 @@ def main():
                     label=f"Herwig MC weight |w| / <|w|> ({neg_h:.1%} negative)")
         bn = np.logspace(-9, 1.5, 100)
         for (label, run), c in zip(setups, colors):
-            nu = np.exp(cache[run])
+            nu = np.exp(cache.lookup(run, events))
             ess = (w_p * nu).sum() ** 2 / ((w_p * nu) ** 2).sum() / (w_p.sum() ** 2 / (w_p**2).sum())
             axs[1].hist(nu, bins=bn, weights=w_p / w_p.sum(), histtype="step", color=c, lw=1.5,
                         label=f"{label}: $\\nu(z)$, ESS/ESS$_{{prior}}$ = {ess:.2f}")
@@ -125,7 +127,7 @@ def main():
         fig, axs = plt.subplots(1, 3, figsize=(18, 6))
         for (label, run), c in zip(setups, colors):
             sx = score_x(run)
-            lw_p, lw_h = cache[run], cache[f"nu_dat:{run}"]
+            lw_p, lw_h = cache.lookup(run, events), cache.lookup(f"nu_dat:{run}", events)
             calib(axs[0], sx[dat], w_h, sx[sim], w_p, f"{label}: AUC(H vs R-weighted P) = "
                   f"{weighted_auc(sx[dat], w_h, sx[sim], w_p * np.exp(sx[sim])):.3f}", c)
             calib(axs[1], lw_h, w_h, lw_p, w_p, f"{label}: AUC(H vs $\\nu$-weighted P) = "
@@ -160,7 +162,7 @@ def main():
                         yv, wt = np.abs(w_p) / np.abs(w_p).mean(), np.ones_like(w_p)
                         yb = np.logspace(-2, 1.5, 60)
                     else:
-                        yv, wt = np.exp(cache[run]), w_p
+                        yv, wt = np.exp(cache.lookup(run, events)), w_p
                         yb = ybins
                     ok = np.isfinite(v_p)
                     h, _, _ = np.histogram2d(v_p[ok], np.clip(yv[ok], yb[0], yb[-1]), bins=(xe, yb), weights=wt[ok])
@@ -169,7 +171,7 @@ def main():
                                   shading="flat")
                     centers = np.sqrt(xe[1:] * xe[:-1]) if o.log_bins else 0.5 * (xe[1:] + xe[:-1])
                     if run is not None:
-                        prof = profile(v_p, cache[run], w_p, xe)
+                        prof = profile(v_p, cache.lookup(run, events), w_p, xe)
                         a_.plot(centers, prof, "o-", color="white", ms=3, lw=1.5, label=r"$\langle\nu\rangle$ per bin")
                         # true ratio of this observable (normalised like nu: total Herwig / total Pythia yield)
                         hp = np.histogram(v_p[ok], xe, weights=w_p[ok])[0]

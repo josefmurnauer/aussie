@@ -33,6 +33,7 @@ from omegaconf import OmegaConf
 from evaluate_heldout import BinnedObservable, HeldoutCache
 from src.datasets.wwbb import WWbbProcess
 from src.utils.weights import event_weights
+from src.utils.prediction_cache import PredictionCache, event_fingerprint
 from src.utils import plotting_atlasstyle as pa
 from src.utils.metrics import chi2_of_repeats, observable_bins
 
@@ -65,8 +66,8 @@ def main():
     args = ap.parse_args()
 
     runs = sorted(os.path.normpath(r) for r in glob.glob(args.runs))
-    cache = dict(np.load(args.cache))
-    assert runs and all(r in cache for r in runs), "runs missing from the predictions cache"
+    cache = PredictionCache(args.cache)
+    assert runs and all(r in cache.data for r in runs), "runs missing from the predictions cache"
     print(f"{args.label}: {len(runs)} runs")
 
     heldout = HeldoutCache(OmegaConf.load(os.path.join(runs[0], ".hydra/config.yaml")).dataset.reader)
@@ -76,7 +77,8 @@ def main():
     sim, dat = labels == 0, labels == 1
     w = event_weights(raw)  # signed
     w_sim, w_dat = w[sim], w[dat]
-    run_weights = [w_sim * np.exp(cache[r]) for r in runs]
+    events = event_fingerprint(raw)
+    run_weights = [w_sim * np.exp(cache.lookup(r, events)) for r in runs]
 
     process = WWbbProcess()
     # only observables whose definition depends on the jet ordering

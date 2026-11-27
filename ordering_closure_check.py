@@ -29,6 +29,7 @@ from omegaconf import OmegaConf
 from evaluate_heldout import HeldoutCache
 from src.utils.metrics import chi2_per_bin, weighted_hist
 from src.utils.weights import event_weights
+from src.utils.prediction_cache import PredictionCache, event_fingerprint
 
 PT_SPLIT = 140.0
 
@@ -68,8 +69,8 @@ def main():
     args = ap.parse_args()
 
     runs = sorted(os.path.normpath(r) for r in glob.glob(args.runs))
-    cache = dict(np.load(args.cache))
-    missing = [r for r in runs if r not in cache]
+    cache = PredictionCache(args.cache)
+    missing = [r for r in runs if r not in cache.data]
     assert not missing, f"no cached predictions for {missing} -- run plot_repeat_summary.py first"
     print(f"{len(runs)} runs: {[r.split('/')[1] for r in runs]}")
 
@@ -80,7 +81,8 @@ def main():
     w = event_weights(raw_pt)  # signed
     w_sim, w_dat = w[sim], w[dat]
     weights = {"sim (unweighted)": [w_sim]}
-    weights["AUSSIE"] = [w_sim * np.exp(cache[r]) for r in runs]
+    events = event_fingerprint(raw_pt)
+    weights["AUSSIE"] = [w_sim * np.exp(cache.lookup(r, events)) for r in runs]
 
     def table(raw, sel_sim=None, sel_dat=None):
         out = {}
