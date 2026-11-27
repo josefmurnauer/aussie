@@ -919,7 +919,9 @@ class WWbbData(UnfoldingData):
         misses empty reco tokens (mask_x False); flags in event_flags.
         split_half_sim / _data: (eventNumber // holdout_mod) % 2 half (closure tests).
         weight_level: "reco" (weight_total_NOSYS) or "truth" (weight_truth_NOSYS,
-        the particle-level weight of the efficiency/fake files; MC only).
+        the particle-level weight of the efficiency/fake files; MC only). One level for all
+        events: a selection with events that do not exist at that level (misses at "reco",
+        fakes at "truth"; their weight there is 0) raises a ValueError.
         fiducial: particle-level fiducial region of the fid_* selections (FIDUCIAL_DEFS).
         reco_jet_pt_min: tighter reco selection (three leading reco jets >= this pT in GeV) on
         efficiency/fake files; reco events failing it count as not reconstructed.
@@ -1022,6 +1024,15 @@ class WWbbData(UnfoldingData):
             flags = None
             if "pass_reco" in arrays.fields:
                 flags = {k: ak.to_numpy(arrays[k]).astype(bool) for k in FLAG_COLUMNS}
+                # an event has a weight only at the levels where it exists: misses carry
+                # weight_total_NOSYS = 0, fakes weight_truth_NOSYS = 0 (measured 2026-11-26), which
+                # would silently remove them from the training (log|w| = log 1e-12)
+                absent = ~flags["pass_reco" if weight_level == "reco" else "pass_truth"]
+                if has_weight and absent.any():
+                    raise ValueError(
+                        f"[{label}] event_selection '{sel_i}' keeps {absent.sum()} events without a "
+                        f"{weight_level}-level event ({'misses' if weight_level == 'reco' else 'fakes'}), whose "
+                        f"{weight_level}-level weight is 0; use a selection without them or the other weight_level")
             n_events = len(arrays)
             log.info(f"[{label}] loaded {n_events} events")
 
