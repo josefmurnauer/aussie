@@ -48,3 +48,15 @@ class DDPBatchLossWrapper(nn.Module):
 
     def forward(self, batch):
         return self.inner.batch_loss(batch)
+
+def truncate_to_common_length(subset, device):
+    """Truncate a torch Subset to the smallest length over all ranks.
+
+    With sharded data (data.shard) every rank trains on its own events; the shards are equal
+    before the reader drops events (e.g. invalid truth muons, 0.1 %), so the per-rank training
+    splits can differ by a few events. A rank with one more drop_last batch per epoch then waits
+    in the gradient all-reduce for a partner that never comes (NCCL timeout, 6 h). The subset
+    indices are a random permutation (random_split), so the dropped tail is a random sample."""
+    n = torch.tensor(len(subset), device=device)
+    dist.all_reduce(n, op=dist.ReduceOp.MIN)
+    return torch.utils.data.Subset(subset.dataset, subset.indices[: int(n)])

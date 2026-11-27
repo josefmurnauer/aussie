@@ -12,7 +12,7 @@ from src.utils.weights import mean_logweight
 from src.datasets import UnfoldingData
 from src.utils.trainer import Trainer
 from src.utils.replica import attach_replica_bootstrap
-from src.utils.distributed import DDPBatchLossWrapper
+from src.utils.distributed import DDPBatchLossWrapper, truncate_to_common_length
 
 
 class TrainingExperiment(BaseExperiment):
@@ -192,6 +192,10 @@ class TrainingExperiment(BaseExperiment):
         # after the training runs on the main process only, with its shard)
         shard = self.world_size > 1 and dcfg.get("shard", False)
         serial = shard and training
+        if shard and self.cfg.prev_it_path is not None:
+            # the previous iteration's predictions_*.npz cover rank 0's shard only (the evaluation
+            # runs on the main process), not the events of the other ranks
+            raise NotImplementedError("iterations (prev_it_path) are not supported with data.shard")
         for r in range(self.world_size if serial else 1):
             if not serial or r == self.rank:
                 dset = self.read_dataset()
@@ -225,6 +229,10 @@ class TrainingExperiment(BaseExperiment):
 
         # split dataset
         dsets = self.split_dataset(dset)
+        if shard and training:  # the same number of training batches on every rank
+            n_own = len(dsets[0])
+            dsets[0] = truncate_to_common_length(dsets[0], self.device)
+            self.log.info(f"rank {self.rank}: {len(dsets[0])} training events (own shard {n_own})")
 
         # load sim weights
         if (p := self.cfg.prev_it_path) is not None:
@@ -246,13 +254,12 @@ class TrainingExperiment(BaseExperiment):
                     mean_logweight(np.load(os.path.join(p, f"unf/predictions_{k}.npz"))["lw_z_sim"])
                 ).float().to(dset.device)
 
-                if dset.labels is None:
-                    # all events are sim if labels absent
-                    dset.sample_logweights[idcs] = sim_logweights
-                else:
-                    # fill sim weights only
-                    mask = dset.labels[idcs] == 0
-                    dset.sample_logweights.index_put_((idcs[mask],), sim_logweights)
+                # fill the sim weights only (all events are sim if labels are absent)
+                mask = torch.ones_like(idcs, dtype=torch.bool) if dset.labels is None else dset.labels[idcs] == 0
+                if len(sim_logweights) != int(mask.sum()):
+                    raise ValueError(f"{p}/unf/predictions_{k}.npz has {len(sim_logweights)} sim events, the {k} "
+                                     f"split of this run {int(mask.sum())}: not the same events")
+                dset.sample_logweights.index_put_((idcs[mask],), sim_logweights)
 
         if self.is_main:
             self.log.info(f"Read dataset:\n{dset}")
