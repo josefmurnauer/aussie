@@ -931,7 +931,8 @@ class WWbbData(UnfoldingData):
         tracks_dr_jet: only tracks / charged particles within DeltaR < this of a jet (0 = all).
         tracks_pt_min: only tracks / charged particles with pT > this [GeV] (0 = all, >= 1 GeV at conversion).
         tracks_dz0sintheta_max: only reco tracks with |z0 sin(theta)| < this [mm] (0 = no cut; < 0.5 mm at conversion).
-        track_labels: per-token reco track-origin classes in track_labels (auxiliary task; -1 for
+        track_labels: per-token reco track-origin classes in track_labels, one per token of x (auxiliary
+        task; with joint_levels -1 for the particle-level tokens; not with swap_levels; -1 for
         non-track tokens and files without truth labels).
         tracks: number of track tokens (reco tracks / particle-level charged particles,
         highest pT first, see _append_tracks) appended after the jets; 0 = none. Adds the
@@ -955,6 +956,9 @@ class WWbbData(UnfoldingData):
         charged particles only).
         """
         assert weight_level in ("reco", "truth"), weight_level
+        if track_labels and swap_levels:
+            # x would be the particle level, for whose tokens there are no reco track-origin labels
+            raise ValueError("track_labels label reco tracks; with swap_levels x is the particle level")
         if flatten_table is not None:
             assert jet_order == "pt", "flattening tables are defined for pT-ordered jets"
         assert reco_btag in (None, "probs", "pcbt", "pcbt_u", "wp77"), f"unknown reco_btag '{reco_btag}'"
@@ -1192,10 +1196,16 @@ class WWbbData(UnfoldingData):
                             torch.ones((B, Tz, 1), dtype=z.dtype)], -1)
             tensor_kwargs["x"] = torch.cat([xr, zt], 1)
             tensor_kwargs["mask_x"] = torch.cat([mx, mz], 1)
+            if "track_labels" in tensor_kwargs:  # labels follow the tokens of x: none for the particle level
+                lab = tensor_kwargs["track_labels"][:, :Tx]
+                tensor_kwargs["track_labels"] = torch.cat([lab, torch.full((B, Tz), -1, dtype=lab.dtype)], 1)
             log.info(f"joint reco + particle-level input: {Tx} + {Tz} tokens, {xr.shape[-1] - 4} flag channels")
         if swap_levels:
             tensor_kwargs["x"], tensor_kwargs["z"] = tensor_kwargs["z"], tensor_kwargs["x"]
             tensor_kwargs["mask_x"], tensor_kwargs["mask_z"] = tensor_kwargs["mask_z"], tensor_kwargs["mask_x"]
+        if "track_labels" in tensor_kwargs:
+            # one label per token of x (the classifier's auxiliary loss takes the last len(labels) outputs)
+            assert tensor_kwargs["track_labels"].shape[1] == tensor_kwargs["x"].shape[1], "track_labels misaligned with x"
 
         return cls(batch_size=[batch_size], device=device, **tensor_kwargs)
 
