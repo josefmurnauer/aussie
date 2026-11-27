@@ -16,7 +16,7 @@
 
 \title{AUSSIE unfolding for the WbWb analysis\\[4pt]\large Manual and lessons learned}
 \author{Living document --- extended with every new study}
-\date{Version 1.16, 2026-11-26}
+\date{Version 1.17, 2026-11-27}
 
 \begin{document}
 \maketitle
@@ -43,6 +43,7 @@ v1.13 (2026-11-16) & Section~\ref{sec:condresp}: conditional response test --- t
 v1.14 (2026-11-17) & Section~\ref{sec:flavinputs}: no $b$-tagging and symmetric 0/1 flavour labels --- the over-correction is unchanged. \\
 v1.15 (2026-11-18) & Section~\ref{sec:bands}: stat./method/response modelling bands from the closure runs; total band covers the Herwig non-closure (\chisq/N 3.2 $\to$ 0.86). \\
 v1.16 (2026-11-26) & One absolute-yield \chisq\ for all scripts, plots and \code{metrics.pdf} (Section~\ref{ch:eval}); classifier loss independent of $N_\text{sim}/N_\text{data}$, signed weights everywhere, ensembles by the arithmetic mean of the weights (Chapter~\ref{ch:tech}); evaluation bugs (Section~\ref{sec:evalbugs}); scratch-purge restoration and converter environment (Chapter~\ref{ch:tech}). \\
+v1.17 (2026-11-27) & Five review findings closed (Section~\ref{sec:evalbugs}): \code{weight_level} refuses events absent at that level, track labels follow the tokens of $x$, sharded DDP with equal per-rank batches and without iterations, prediction caches with event fingerprints, early stopping with \code{save_best_epoch=false}. \\
 \bottomrule
 \end{tabularx}
 
@@ -208,6 +209,11 @@ leading jet $p_T$, tracks & 1.13 & $-0.98$ & 1.62 & 0.63 \\
 \item (2026-11-26) \code{evaluate_heldout.py} scored every run on one held-out set read with the first run's inputs (b-tagging, tracks, jet order) and ignored \code{prev_it_path}; now per-run inputs and $\nu_{k-1}w$ as base weights.
 \item (2026-11-26) In-run plots of iterated runs counted the previous weights twice ($w^2\nu$); the score plots took \code{discrete} from the last observable of the loop ($N_\text{jets}$); several scripts and the in-run plots used $|w|$ instead of the signed weight; fixed.
 \item (2026-11-26) TUnfold rescaled the pseudo-data to the Pythia total before unfolding (harmless only for a shape \chisq); removed, TUnfold now comes out at the data total like the classifier and AUSSIE.
+\item (2026-11-27) \textbf{Efficiency/fake weights:} an event has a weight only where it exists (misses: \code{weight_total_NOSYS} = 0, fakes: \code{weight_truth_NOSYS} = 0, 100\,\% of each). One \code{weight_level} for a selection that mixes them (e.g.\ \code{all} at reco level) silently gave the misses or fakes $w = 10^{-12}$. The reader now raises an error; which weight a mixed selection should use is open. (1.7\,\% of reco events have a stored reco weight of exactly 0; they are real reco events and stay as they are.)
+\item (2026-11-27) \textbf{Prediction caches} (\code{predictions_cache.npz}) were keyed by run path only; a cache reused with another held-out set of the same length attached the weights to other events. Every entry now stores a fingerprint of its event set (labels, weights, muon four-vectors at both levels; \code{src/utils/prediction_cache.py}); writers recompute, readers refuse an entry made for other events. Entries written before 2026-11-27 have no fingerprint and are used with a warning. Rerun of \code{summary_oct26/tt40_flav}: identical with the old and a fresh cache.
+\item (2026-11-27) \textbf{Track labels} with \code{joint_levels} trained the auxiliary loss on the particle-level tokens, with \code{swap_levels} reco labels on particle-level tokens; the labels now follow the tokens of $x$ ($-1$ for particle-level tokens), \code{swap_levels} refuses them.
+\item (2026-11-27) \textbf{Sharded DDP:} the reader's event drops make the per-rank training splits differ (measured: 119955 vs 119954); a rank with one more batch would wait in the all-reduce until the NCCL timeout. The training split is truncated to the common minimum; iterations with \code{data.shard} are refused (the predictions cover rank 0's shard only). On gpu01 NCCL currently needs \code{NCCL_NVLS_ENABLE=0}.
+\item (2026-11-27) \textbf{Early stopping} never fired with \code{save_best_epoch=false} (the best loss was only updated when saved); fixed.
 \end{itemize}
 
 \begin{lessons}
