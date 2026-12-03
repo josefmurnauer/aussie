@@ -342,6 +342,79 @@ Both `wwbb` and `wwbb_multi` support closure tests, where `path_data` is pointed
 
 In a correctly-constructed closure test, the classifier should learn $R_\theta(x) \approx 1$ everywhere (AUC $\approx 0.5$) and AUSSIE's unfolded truth-level curve should closely match the raw simulation truth curve, unchanged. Any systematic deviation is attributable to the pipeline's own bias rather than genuine physics differences between populations.
 
+## Background Subtraction
+
+**Recommended method: reco-level subtraction with signed weights.** The background is removed from the data *before* the unfolding. Add the background MC to the data population with negated event weights. The classifier and the unfolder then see data minus background, and the simulation contains the signal only (`ttbar` + `tW`). This is the ±1 weighting of the AUSSIE paper. Nothing in the code is specific to background subtraction; it only requires that the reader keeps the sign of the weights.
+
+The alternative is particle-level subtraction: unfold signal + background against data, then subtract the nominal particle-level background from the unfolded total. It was tested and is **not** recommended. The weights ν(z) also reweight the background, which then no longer cancels per bin, and the $b$-jet observables degrade (see the results below).
+
+### Inputs
+
+| population | content |
+| --- | --- |
+| `path_sim` | signal MC only: `ttbar` (Pythia 601229/601230) + `tW` (601352/601355) |
+| `path_data` | data (or pseudo-data) **plus** every background sample with its weights multiplied by −1 |
+
+- Backgrounds used so far:
+  - W+jets: 700777–700784;
+  - Z+jets: 700785–700794;
+  - diboson: 701085–701125;
+  - other single top: 601348/601350/601351.
+- W+jets and Z+jets carry about 14 % negative weights already. The signed weights must therefore be kept everywhere, not only for the negated templates.
+- `path_data` accepts a directory, a file, or a list of both. Either put symlinks to the data files and the negated templates into one directory, or pass a list.
+- `make_split_parts.py` writes the negated copy of a background sample (`--out_aneg`). Every linear weight column is multiplied by −1 (`weight_total_NOSYS`, `weight_truth_NOSYS`, `particleLevel_PL_weight_mc_NOSYS`). `weight_total_squared_NOSYS` stays positive.
+
+### Running it
+
+Step 1 (classifier) and step 2 (unfolder) with the usual configs, plus two settings:
+
+```bash
+python aussie.py --config-name cls/wwbb_salt \
+    dataset.reader.path_sim=<signal_sim_dir> \
+    dataset.reader.path_data=<data_plus_negated_bkg_dir> \
+    +dataset.reader.signed_weights=true \
+    run_name=<name>_cls
+
+python aussie.py --config-name unf/wwbb_salt \
+    dataset.reader.path_sim=<signal_sim_dir> \
+    dataset.reader.path_data=<data_plus_negated_bkg_dir> \
+    +dataset.reader.signed_weights=true \
+    model.cls_path=<path/to/the/classifier/run> \
+    run_name=<name>_unf
+```
+
+- **`+dataset.reader.signed_weights=true` is mandatory** (default `false`). Without it the reader uses |w|: the negated background is *added* instead of subtracted, and the negative W/Z+jets weights flip sign as well. This was a real bug; the reader's docstring in `src/datasets/wwbb.py` documents the option.
+- **Use all events of the data population.** Do not set `dataset.reader.num_data` below the total number of data plus template events (the October runs used `10000000`). A random subsample would drop data and background events independently, and the subtraction would no longer be exact.
+- With `normalize`, the data yield is the **signed** sum, i.e. data minus background.
+- The October test runs also used `+dataset.reader.holdout=exclude`, `dataset.reader.max_jets=10`, `training.epochs=150` and `training.patience=10`.
+
+### Closure test of the method
+
+`bkg_subtraction_test.py` compares three variants on the event-number held-out events:
+- `psub`: particle-level subtraction;
+- `recosub`: reco-level subtraction;
+- `sigonly`: no background at all, the reference for the Herwig non-closure.
+
+The test samples are built as follows:
+- Pseudo-data are Herwig `ttbar` + `tW` plus the backgrounds.
+- `make_split_parts.py` splits the background MC into two independent halves, by `(eventNumber // 10) % 2`, with the weights ×2 so that each half carries the full yield.
+  - Half B goes into the pseudo-data.
+  - Half A provides the templates: the simulation for `psub`, and the negated templates (`Aneg`) for `recosub`.
+
+```bash
+python make_split_parts.py --out_a data/bkgtest_parts/A --out_b data/bkgtest_parts/B \
+    --out_aneg data/bkgtest_parts/Aneg <background parquet files>
+# train the cls/unf runs bkgsub_{cls,unf}_{psub,recosub,sigonly}_rep{1,2} as above, then
+python bkg_subtraction_test.py --out runs/heldout_eval/bkgsub
+```
+
+Results (chapter "Background subtraction" of `docs/manual/aussie_manual.tex`):
+- **Yield:** both methods reproduce the truth yield to 0.1 %.
+- **Reco-level subtraction** is as good as no background in the $b$-jet observables. Leading / subleading $b$-jet $p_T$: χ² 3.5 / 11.0 vs 3.8 / 12.9 without background. $m(bb)$: 4.9 vs 5.6. It is slightly worse in the light jets ($N_\text{jets}$: 54.6 vs 31.8).
+- **Particle-level subtraction** degrades the $b$-jet observables: $b$-jet $p_T$ 6.8 / 16.4, $m(bb)$ 11.2.
+- **What the test does and does not cover:** it uses the same background MC on both sides, so it validates the method, not the background modelling. On real data the background normalisation and shape uncertainties have to be propagated separately, for example by varying the negated templates.
+- **Inputs are not in the repository.** The background parquet files and the split parts must be produced from the ntuples (`converter.py` / `convert_to_parquet.py`, then `make_split_parts.py`).
+
 ## Self-Supervised Pretraining
 
 Since classification is fundamentally limited by however many labeled (sim vs. data) events are available, `PretrainingExperiment` provides a **self-supervised, label-free** pretraining stage for the classifier's backbone, using the full reco-level event population (simulation *and* data/pseudodata combined, with labels ignored entirely) — giving the network access to strictly more effective statistics than the downstream, label-limited classification task.
