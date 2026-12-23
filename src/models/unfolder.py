@@ -19,10 +19,15 @@ class Unfolder(Model):
         norm_target=False,
         freeze_classifier=True,
         logw_bound=None,
+        cls_sub_path=None,
         **kwargs,
     ):
         super().__init__(net)
         self.cls_path = cls_path
+        # two-classifier background subtraction (AutoDiffUnfolder only): the target is r1 - r2 with
+        # r1 = exp(classifier(cls_path)) = (D + B-) / S and r2 = exp(classifier(cls_sub_path)) = B+ / S, both trained
+        # with positive weights only (B = B+ - B-: background template split by the sign of its weights)
+        self.cls_sub_path = cls_sub_path
         # regularisation: bounded log weights, log nu = A tanh(raw / A), i.e. nu within [e^-A, e^A]
         self.logw_bound = logw_bound
 
@@ -40,6 +45,10 @@ class Unfolder(Model):
         )
         self.params_cls = list(self.classifier.parameters())
         self.num_params_cls = sum(p.numel() for p in self.params_cls)
+        self.classifier_sub = None
+        if cls_sub_path is not None:
+            self.classifier_sub, self.cfg_classifier_sub = load_model(cls_sub_path, freeze=freeze_classifier)
+            self.num_params_cls_sub = sum(p.numel() for p in self.classifier_sub.parameters())
 
         # logging
         self.log_buffer = defaultdict(list)
@@ -315,9 +324,16 @@ class AutoDiffUnfolder(Unfolder):
         # the math attention kernel supports. Networks that pick their own
         # SDPA backend internally (e.g. SALTTransformer) ignore the
         # sdpa_kernel(MATH) context in batch_loss, so switch them explicitly
-        for module in self.classifier.modules():
-            if hasattr(module, "set_attn_backend"):
-                module.set_attn_backend("torch-math")
+        for clf in (self.classifier, self.classifier_sub):
+            for module in (clf.modules() if clf is not None else ()):
+                if hasattr(module, "set_attn_backend"):
+                    module.set_attn_backend("torch-math")
+        if self.classifier_sub is not None:
+            unsupported = dict(loss=self.loss != "mlc", norm=self.norm not in ("l1", "l2"), ensembled=bool(self.ensembled),
+                               joint_ensembling=self.joint_ensembling, norm_target=self.norm_target,
+                               condvar_penalty=bool(condvar_penalty))
+            bad = [k for k, v in unsupported.items() if v]
+            assert not bad, f"two-classifier subtraction (cls_sub_path) does not support: {bad}"
 
     def _forward_z(self, batch: UnfoldingData, z):
         if self.lowlevel:
@@ -340,6 +356,10 @@ class AutoDiffUnfolder(Unfolder):
             scale = 1 + self.input_noise * torch.randn(z.shape[:-1] + (1,), device=z.device, dtype=z.dtype)
             z[..., :4] = z[..., :4] * scale
         lw_z = self._forward_z(batch, z).squeeze(-1)
+
+        if self.classifier_sub is not None:
+            loss_gradnorm = self._gradnorm_subtracted(batch, lw_z) * 1e3
+            return self._add_penalties(batch, z, lw_z, None, loss_gradnorm)
 
         # calculate gradnorm loss
         with torch.enable_grad():
@@ -446,7 +466,48 @@ class AutoDiffUnfolder(Unfolder):
         if self.ensembled:
             # make lr scale independent of ensemble size
             loss_gradnorm = loss_gradnorm * self.ensembled
+        return self._add_penalties(batch, z, lw_z, lw_x, loss_gradnorm)
 
+    def _classifier_logw(self, clf, batch):
+        clf.eval()  # disable batchnorm, dropout etc.
+        with sdpa_kernel(SDPBackend.MATH):
+            lw = clf(batch).squeeze(-1)
+        return mean_logweight(lw) if clf.ensembled else lw  # arithmetic mean of R over the classifier ensemble
+
+    def _gradnorm_subtracted(self, batch, lw_z):
+        """Gradient condition of the two-classifier subtraction. With r1 = e^{f1} = (D + B-)/S, r2 = e^{f2} = B+/S
+        the unfolded weights nu should satisfy, for both classifiers k (test functions = their tangent spaces),
+            E_S[(r1 - r2 - nu) d f_k / d theta_k] = 0,
+        i.e. sim x nu matches D - B wherever either classifier can see. These are the gradients of the MLC-type losses
+            L1 = E_S[-(nu + r2) f1 + e^{f1} - 1] / 2,   d/dtheta_1 = -E_S[(r1 - r2 - nu) df1] / 2
+            L2 = E_S[(nu - r1) f2 + e^{f2} - 1] / 2,    d/dtheta_2 = -E_S[(r1 - r2 - nu) df2] / 2
+        (the other classifier's ratio enters as a constant). For r2 = 0 this is the single-classifier mlc loss.
+        Gradient norms are normalised by each classifier's parameter count and summed."""
+        nu = lw_z.exp()
+        w = batch.sample_logweights.exp() if batch.sample_logweights is not None else torch.ones_like(nu)
+        if batch.sample_sign is not None:
+            w = w * batch.sample_sign
+        with torch.enable_grad():
+            f1 = self._classifier_logw(self.classifier, batch)
+            f2 = self._classifier_logw(self.classifier_sub, batch)
+            r1, r2 = f1.exp(), f2.exp()
+            loss1 = ((-(nu + r2.detach()) * f1 + r1 - 1) / 2 * w).mean()
+            loss2 = (((nu - r1.detach()) * f2 + r2 - 1) / 2 * w).mean()
+            g1 = torch.autograd.grad(loss1, self.classifier.trainable_parameters, create_graph=True, allow_unused=True)
+            g2 = torch.autograd.grad(loss2, self.classifier_sub.trainable_parameters, create_graph=True,
+                                     allow_unused=True)
+        norm = (lambda g: g.abs()) if self.norm == "l1" else (lambda g: g.pow(2))
+        gn1 = sum(norm(g).sum() for g in g1 if g is not None) / self.num_params_cls
+        gn2 = sum(norm(g).sum() for g in g2 if g is not None) / self.num_params_cls_sub
+        with torch.no_grad():
+            self.log_scalar((r2 / r1).mean(), "sub_r2_over_r1")
+            self.log_scalar(((r1 - r2) < 0).float().mean(), "sub_frac_negative_target")
+        self.log_scalar(gn1, "loss_gradnorm_cls1")
+        self.log_scalar(gn2, "loss_gradnorm_cls2")
+        self.log_scalar(gn1 + gn2, "loss_gradnorm")
+        return gn1 + gn2
+
+    def _add_penalties(self, batch, z, lw_z, lw_x, loss_gradnorm):
         if self.condvar_penalty:
             s = lw_x.detach()
             # |w| on purpose: a conditional-variance regulariser, not a yield; signed weights could

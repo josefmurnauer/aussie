@@ -628,6 +628,10 @@ FIDUCIAL_DEFS = {
     "j30": dict(mujets=True, mu_pt=10.0, n_lead=3, lead_jet_pt=30.0, b_eta=2.5),
     "j35": dict(mujets=True, mu_pt=10.0, n_lead=3, lead_jet_pt=35.0, b_eta=2.5),
 }
+# "pass_truth": the particle-level selection of the converter itself (pass_truth), e.g. the tight-region
+# files (tight_region/convert), whose particle-level tree holds fiducial events only; it needs no
+# particle-level columns, so it also works for data and background files (pass_truth = False)
+PASS_TRUTH_FIDUCIAL = "pass_truth"
 FIDUCIAL_COLUMNS = ("particleLevel_PL_mu_pt", "particleLevel_PL_jet_pt", "particleLevel_PL_jet_eta",
                     "particleLevel_PL_jet_nGhosts_bHadron", "particleLevel_PL_pass_mujets_NOSYS")
 FLAG_COLUMNS = ("pass_reco", "pass_truth", "fiducial")
@@ -635,7 +639,10 @@ FLAG_COLUMNS = ("pass_reco", "pass_truth", "fiducial")
 
 def fiducial_mask(arrays, definition="b1", jet_eta_max=0.0):
     """particle-level fiducial region per event (FIDUCIAL_DEFS); needs pass_truth and FIDUCIAL_COLUMNS.
-    jet_eta_max > 0: the leading-jet thresholds count only jets with |eta| < jet_eta_max"""
+    jet_eta_max > 0: the leading-jet thresholds count only jets with |eta| < jet_eta_max.
+    definition "pass_truth" (PASS_TRUTH_FIDUCIAL): fiducial = pass_truth, needs no other column"""
+    if definition == PASS_TRUTH_FIDUCIAL:
+        return ak.to_numpy(arrays["pass_truth"]).astype(bool)
     d = FIDUCIAL_DEFS[definition]
     mu_pt = arrays["particleLevel_PL_mu_pt"] * MEV_TO_GEV
     jet_pt = arrays["particleLevel_PL_jet_pt"] * MEV_TO_GEV
@@ -655,7 +662,9 @@ def fiducial_mask(arrays, definition="b1", jet_eta_max=0.0):
 
 # columns that only some files of a population carry, with the value for the others
 # (acceptance: apply_acceptance.py rewrites the reco files, the particle-level-only files are linked unchanged)
-OPTIONAL_COLUMNS = {"acceptance": 1.0}
+# (weight_total_NOSYS: a population that mixes weighted MC with files without weights, e.g. data plus a
+# negated background template; see unit_weight_dsid for data whose files do carry the column)
+OPTIONAL_COLUMNS = {"acceptance": 1.0, "weight_total_NOSYS": 1.0}
 
 
 def _any_file_has(paths, column):
@@ -689,6 +698,14 @@ def _reco_cut(arrays, jet_pt_min, mu_pt_min, jet_eta_max=0.0):
     if mu_pt_min:
         ok &= ak.to_numpy(ak.fill_none(ak.max(arrays[RECO_BRANCHES["mu_pt"]] * MEV_TO_GEV, axis=1), -1.0) >= mu_pt_min)
     return ok
+
+
+def _population_holdout(holdout, override):
+    """holdout of one population: the override if given ("none" -> no holdout), else holdout"""
+    if override is None:
+        return holdout
+    assert override in ("none", "exclude", "only"), f"unknown holdout override '{override}'"
+    return None if override == "none" else override
 
 
 def _load_arrays(paths, columns, num=None, seed=42, holdout=None, holdout_mod=10, event_selection="matched",
@@ -730,7 +747,7 @@ def _load_arrays(paths, columns, num=None, seed=42, holdout=None, holdout_mod=10
         raise ValueError(f"event_selection='{event_selection}' needs files with pass_reco/pass_truth flags "
                          f"(converter.py effake_sim / effake_pseudodata)")
     need_reco, need_truth, need_fid = EVENT_SELECTIONS[event_selection]
-    flag_inputs = ["pass_reco", "pass_truth"] + list(FIDUCIAL_COLUMNS)
+    flag_inputs = ["pass_reco", "pass_truth"] + list(FIDUCIAL_COLUMNS) * (fiducial != PASS_TRUTH_FIDUCIAL)
     tighter_reco = bool(reco_jet_pt_min or reco_mu_pt_min)
     if tighter_reco:
         assert has_flags, "reco_jet_pt_min / reco_mu_pt_min need efficiency/fake files (pass_reco / pass_truth flags)"
@@ -856,6 +873,8 @@ class WWbbData(UnfoldingData):
         include_tagging: bool = True,
         holdout: Optional[str] = None,
         holdout_mod: int = 10,
+        holdout_data: Optional[str] = None,
+        unit_weight_dsid: Optional[int] = None,
         jet_order: str = "pt",
         flatten_table: Optional[str] = None,
         reco_btag: Optional[str] = None,
@@ -897,6 +916,11 @@ class WWbbData(UnfoldingData):
         holdout / holdout_mod: see _load_arrays -- reserve a fixed,
         eventNumber-based evaluation set shared by runs with different
         num_sim/num_data.
+        holdout_data: overrides holdout for the data population ("none" = use all its events,
+        e.g. real data with a background template, while the sim keeps holdout="exclude").
+        unit_weight_dsid: events with this dsid get weight 1 (real data, dsid 0, mixed with a
+        weighted background template in one population); times the "acceptance" column if the
+        files carry one (apply_acceptance: delta(x) of the data events).
 
         jet_order: "pt" (default), "dr3" or "dr_all" -- see _ordered_jets;
         applied to reco and truth jets alike.
@@ -986,7 +1010,9 @@ class WWbbData(UnfoldingData):
             log.info(f"[{label}] reading {len(paths)} parquet file(s) from {path}")
 
             available = _available_columns(paths)
-            has_weight = RECO_BRANCHES["weight"] in available
+            # any file: the first one decides the other columns, but a data file first must not hide the
+            # weights of a background template behind it
+            has_weight = _any_file_has(paths, RECO_BRANCHES["weight"])
             has_truth = all(b in available for b in PARTICLE_BRANCHES.values())
             log.info(f"[{label}] has_weight={has_weight}, has_truth={has_truth}")
 
@@ -997,7 +1023,7 @@ class WWbbData(UnfoldingData):
                 columns += _needed_columns(PARTICLE_BRANCHES)
                 if truth_flavour or jet_order.startswith("btag"):
                     columns += list(TRUTH_FLAVOUR_BRANCHES.values())
-            if keep_dsid:
+            if keep_dsid or unit_weight_dsid is not None:
                 columns.append("dsid")
             need_key = keep_truth_key or (data_logw_table is not None and i == 1) or (sim_logw_table is not None and i == 0)
             if keep_event_number or need_key:
@@ -1020,7 +1046,8 @@ class WWbbData(UnfoldingData):
                 columns.append("weight_truth_NOSYS")
             arrays, weight_scale = _load_arrays(
                 paths, columns, num=num_i, seed=seed,
-                holdout=holdout, holdout_mod=holdout_mod, event_selection=sel_i,
+                holdout=_population_holdout(holdout, holdout_data if i == 1 else None),
+                holdout_mod=holdout_mod, event_selection=sel_i,
                 split_half=split_half_sim if i == 0 else split_half_data, fiducial=fiducial,
                 reco_jet_pt_min=reco_jet_pt_min, reco_mu_pt_min=reco_mu_pt_min, shard=shard,
                 jet_eta_max=jet_eta_max,
@@ -1139,6 +1166,9 @@ class WWbbData(UnfoldingData):
             if has_weight:
                 w_branch = "weight_truth_NOSYS" if weight_level == "truth" else RECO_BRANCHES["weight"]
                 w = ak.to_numpy(arrays[w_branch]).astype(np.float32)
+                if unit_weight_dsid is not None:  # data events: w = 1 (x acceptance delta), whatever the file holds
+                    unit = ak.to_numpy(arrays["acceptance"]).astype(np.float32) if has_acceptance else np.float32(1.0)
+                    w = np.where(ak.to_numpy(arrays["dsid"]) == unit_weight_dsid, unit, w)
             else:
                 w = np.ones(n_events, dtype=np.float32)
             w = w[keep_mask.numpy()]

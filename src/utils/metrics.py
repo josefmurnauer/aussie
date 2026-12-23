@@ -133,6 +133,9 @@ def compute_wasserstein(exp, curve, exp_weights=None, curve_weights=None):
     )
     if len(exp) == 0 or len(curve) == 0:
         return np.nan
+    # not defined for signed weights (negative MC weights, negated background templates)
+    if any(w is not None and (np.asarray(w) < 0).any() for w in (exp_weights, curve_weights)):
+        return np.nan
 
     return float(
         wasserstein_distance(
@@ -300,3 +303,17 @@ def save_metrics_pdf(pdf, obs_names, metrics, prefix=""):
     )
     pdf.savefig(fig)
     plt.close(fig)
+
+def weighted_auc(labels, scores, weights):
+    """ROC AUC = P(score of a label-1 event > score of a label-0 event) with per-event weights, ties
+    counting 1/2. Equal to sklearn's roc_auc_score(sample_weight=...) for positive weights, and defined for
+    SIGNED weights too (negative MC weights, negated background templates), where sklearn refuses the
+    non-monotonic ROC curve."""
+    s = np.asarray(scores, dtype=np.float64)
+    pos = np.asarray(labels).astype(bool)
+    w = np.asarray(weights, dtype=np.float64)
+    u, inv = np.unique(s, return_inverse=True)
+    w_pos = np.bincount(inv, weights=np.where(pos, w, 0.0), minlength=len(u))
+    w_neg = np.bincount(inv, weights=np.where(pos, 0.0, w), minlength=len(u))
+    neg_below = np.cumsum(w_neg) - w_neg
+    return float(((neg_below + 0.5 * w_neg) * w_pos).sum() / (w_pos.sum() * w_neg.sum()))

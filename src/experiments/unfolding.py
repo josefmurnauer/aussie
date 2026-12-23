@@ -12,7 +12,7 @@ import torch
 from hydra.utils import instantiate
 from matplotlib.backends.backend_pdf import PdfPages
 from scipy.special import expit
-from sklearn.metrics import roc_auc_score
+from src.utils.metrics import weighted_auc
 
 from src.experiments.training import TrainingExperiment
 from src.utils.metrics import (
@@ -522,7 +522,7 @@ class UnfoldingExperiment(TrainingExperiment):
                 )
 
                 plt.subplots_adjust(top=0.9)
-                auc = roc_auc_score(labels_np, preds, sample_weight=sample_weights)
+                auc = weighted_auc(labels_np, preds, sample_weights)  # signed weights allowed
                 fig.suptitle(f"AUC = {auc:.5f}")
 
                 pdf.savefig(fig)
